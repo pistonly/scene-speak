@@ -92,6 +92,22 @@ void main() {
     expect(lesson.sentences, hasLength(2));
     expect(lesson.phrases, hasLength(3));
     final description = lesson.sentences.map((line) => line.text).join(' ');
+    expect(description, isNot(matches(RegExp(r'[{}]'))));
+    final sentences = lesson.sentences.map((line) => line.text.toLowerCase());
+    for (final item in lesson.phrases) {
+      final phrase = item.text.toLowerCase().replaceFirst(
+        RegExp(r'[.!?]+$'),
+        '',
+      );
+      expect(
+        sentences.any(
+          (line) =>
+              line.replaceFirst(RegExp(r'[.!?]+$'), '') != phrase &&
+              line.contains(phrase),
+        ),
+        isTrue,
+      );
+    }
     expect(
       description,
       matches(
