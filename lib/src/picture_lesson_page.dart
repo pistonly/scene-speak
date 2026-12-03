@@ -155,11 +155,13 @@ class _PictureLessonPageState extends State<PictureLessonPage>
               const SizedBox(height: 10),
               for (var i = 0; i < sentences.length; i++)
                 _line(i, '朗读句子 ${i + 1}'),
-              const SizedBox(height: 12),
-              Text('实用词组', style: heading),
-              const SizedBox(height: 10),
-              for (var i = 0; i < phrases.length; i++)
-                _line(sentences.length + i, '朗读词组 ${i + 1}'),
+              if (phrases.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text('实用词组', style: heading),
+                const SizedBox(height: 10),
+                for (var i = 0; i < phrases.length; i++)
+                  _line(sentences.length + i, '朗读词组 ${i + 1}'),
+              ],
             ],
           ),
         ),
