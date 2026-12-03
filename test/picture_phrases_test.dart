@@ -1,104 +1,107 @@
-import 'package:flutter_test/flutter_test.dart';
-import 'package:scene_speak/src/practice.dart';
+import 'dart:ui';
 
-const _sentences = [
-  StudyLine(
-    text: 'A tree with yellow leaves stands beside a blue sign.',
-    translation: '一棵黄叶树立在蓝色路牌旁。',
-  ),
-  StudyLine(text: 'The street is quiet.', translation: '街上很安静。'),
+import 'package:flutter_test/flutter_test.dart';
+import 'package:scene_speak/src/picture_phrases.dart';
+
+const _street = [
+  'A tree with yellow leaves lines the road.',
+  'Motorcycles ride along the tree-lined path.',
 ];
 
-Map<String, dynamic> _phrase(String text, String translation) => {
-  'text': text,
-  'translation': translation,
-};
-
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('English candidates follow noun groups and positions', () {
+    final candidates = picturePhraseCandidates(_street, const Locale('en'));
+    expect(
+      candidates,
+      containsAll(['yellow leaves', 'the road', 'along the tree-lined path']),
+    );
+    expect(candidates, isNot(contains('leaves lines')));
+    expect(candidates, isNot(contains('lines the road')));
+    expect(candidates, isNot(contains('ride along')));
+  });
+
+  test('word-boundary candidates keep exact text and skip whole sentences', () {
+    final examples = {
+      'en': 'A tree-lined path is nearby.',
+      'fr': 'La fenêtre ouverte donne sur la rue.',
+      'es': 'El árbol está al lado de la ventana.',
+      'ja': '窓のそばに緑の植物があります。',
+    };
+    for (final entry in examples.entries) {
+      final candidates = picturePhraseCandidates([
+        entry.value,
+      ], Locale(entry.key));
+      expect(candidates, isNotEmpty, reason: entry.key);
+      expect(
+        candidates.every(
+          (phrase) =>
+              entry.value.contains(phrase) &&
+              phrase.length < entry.value.length - 1,
+        ),
+        isTrue,
+        reason: entry.key,
+      );
+      if (entry.key == 'en') {
+        expect(candidates, contains('A tree-lined path'));
+        expect(
+          candidates.every((phrase) => !phrase.startsWith('lined')),
+          isTrue,
+        );
+      }
+    }
+  });
+
   test(
-    'explains individual mistakes and requests only missing chunks',
+    'removes contained choices and asks the model for remaining IDs',
     () async {
-      final requests = <Map<String, Object>>[];
-      final counts = <int>[];
-      final responses = [
-        [
-          _phrase('yellow leaves', '黄叶'),
-          _phrase('golden leaves', '金黄的叶子'),
-          _phrase('The street is quiet.', '街上很安静。'),
-        ],
-        [_phrase('Yellow Leaves!', '黄色树叶'), _phrase('a blue sign', '一块蓝色路牌')],
-        [_phrase('The street', '这条街')],
+      const candidates = [
+        'A tree with yellow leaves',
+        'yellow leaves',
+        'along the tree-lined path',
+        'the tree-lined path',
+        'the road',
       ];
-      final result = await extractPicturePhrases(
-        _sentences,
-        generate: (count, request) async {
-          requests.add(request);
-          counts.add(count);
-          return {'phrases': responses[requests.length - 1]};
+      var calls = 0;
+      final chosen = await selectPicturePhrases(
+        candidates,
+        locale: const Locale('en'),
+        select: (options, count, accepted) async {
+          if (calls++ == 0) {
+            expect(count, 3);
+            expect(options.values, candidates);
+            return ['A', 'B', 'C'];
+          }
+          expect(count, 1);
+          expect(accepted, [candidates[0], candidates[2]]);
+          expect(options, {'E': 'the road'});
+          return ['E'];
         },
       );
-
-      expect(counts, [3, 2, 1]);
-      expect(requests.first.keys, ['sentences']);
-      expect(requests[1]['sentences'], [
-        for (final line in _sentences) line.text,
-      ]);
-      expect(requests[1]['acceptedPhrases'], ['yellow leaves']);
-      final firstIssues =
-          requests[1]['previousIssues'] as List<Map<String, Object>>;
-      expect(firstIssues.map((issue) => issue['text']), [
-        'golden leaves',
-        'The street is quiet.',
-      ]);
-      expect(firstIssues[0]['reason'], contains('not a consecutive span'));
-      expect(firstIssues[1]['reason'], contains('whole sentence'));
-      expect(requests[2]['acceptedPhrases'], ['yellow leaves', 'a blue sign']);
-      final lastIssue =
-          (requests[2]['previousIssues'] as List<Map<String, Object>>).single;
-      expect(lastIssue['text'], 'Yellow Leaves!');
-      expect(lastIssue['reason'], contains('repeats'));
-      expect(result.map((line) => line.text), [
-        'yellow leaves',
-        'a blue sign',
-        'The street',
-      ]);
-      expect(result.first.translation, '黄叶');
+      expect(calls, 2);
+      expect(chosen, {'A': candidates[0], 'C': candidates[2], 'E': 'the road'});
     },
   );
 
   test(
-    'keeps accepted chunks after malformed and unsuccessful responses',
+    'keeps valid IDs when the model returns malformed or repeated picks',
     () async {
-      var attempts = 0;
-      final result = await extractPicturePhrases(
-        _sentences,
-        generate: (count, request) async {
-          attempts++;
-          if (attempts == 1) throw const FormatException('Truncated output');
-          final issues = request['previousIssues'] as List<Map<String, Object>>;
-          if (attempts == 2) {
-            expect(issues.single['reason'], contains('JSON'));
-            return {
-              'phrases': [
-                _phrase('yellow leaves', '黄叶'),
-                {'text': 'a blue sign'},
-                _phrase('golden leaves', '金黄的叶子'),
-              ],
-            };
-          }
-          expect(count, 2);
-          expect(issues.first['reason'], contains('translation'));
-          return {
-            'phrases': [
-              _phrase('yellow leaves', '黄色树叶'),
-              _phrase('golden leaves', '金黄的叶子'),
-            ],
-          };
+      var calls = 0;
+      final chosen = await selectPicturePhrases(
+        ['the road', 'a blue sign', 'a tree'],
+        locale: const Locale('en'),
+        select: (options, count, accepted) async {
+          calls++;
+          if (calls == 1) return ['A', 'A', 'unknown'];
+          expect(options.keys, ['B', 'C']);
+          expect(accepted, ['the road']);
+          if (calls == 2) throw const FormatException('Incomplete JSON');
+          return ['unknown'];
         },
       );
-      expect(attempts, 3);
-      expect(result.single.text, 'yellow leaves');
-      expect(result.single.translation, '黄叶');
+      expect(calls, 3);
+      expect(chosen, {'A': 'the road'});
     },
   );
 }
