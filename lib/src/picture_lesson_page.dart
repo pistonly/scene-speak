@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import 'design.dart';
+import 'flashcard_store.dart';
 import 'narration.dart';
 import 'practice.dart';
 
@@ -10,12 +11,14 @@ class PictureLessonPage extends StatefulWidget {
   const PictureLessonPage({
     super.key,
     required this.lesson,
+    required this.flashcards,
     required this.language,
     required this.level,
     required this.photo,
   });
 
   final PictureLesson lesson;
+  final FlashcardStore flashcards;
   final PracticeLanguage language;
   final PracticeLevel level;
   final Uint8List? photo;
@@ -27,6 +30,14 @@ class PictureLessonPage extends StatefulWidget {
 class _PictureLessonPageState extends State<PictureLessonPage>
     with Narration<PictureLessonPage> {
   final _revealed = <int>{};
+  late final _photoId = FlashcardStore.photoId(widget.photo);
+  late final _prompts = <FlashcardPrompt>[
+    for (final line in widget.lesson.sentences)
+      (line: line, kind: FlashcardKind.sentence),
+    for (final line in widget.lesson.phrases)
+      (line: line, kind: FlashcardKind.phrase),
+  ];
+  var _saving = false;
 
   @override
   PracticeLanguage get narrationLanguage => widget.language;
@@ -37,22 +48,59 @@ class _PictureLessonPageState extends State<PictureLessonPage>
     });
   }
 
-  Widget _line(StudyLine line, int index, String audioLabel) {
+  bool _isSaved(FlashcardPrompt prompt) =>
+      widget.flashcards.contains(_photoId, widget.language, prompt.line);
+
+  Future<void> _save(List<FlashcardPrompt> prompts) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      final added = await widget.flashcards.save(
+        photo: widget.photo,
+        language: widget.language,
+        prompts: prompts,
+      );
+      if (mounted) _showMessage(added == 0 ? '这些闪卡已在知识库中。' : '已保存 $added 张闪卡。');
+    } catch (error) {
+      debugPrint('Saving photo flashcards failed: $error');
+      if (mounted) _showMessage('闪卡未能保存，请重试。');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Widget _line(int index, String audioLabel) {
+    final prompt = _prompts[index];
+    final line = prompt.line;
     return _StudyLineCard(
       line: line,
+      saved: _isSaved(prompt),
       revealed: _revealed.contains(index),
       audioLabel: audioLabel,
       audioStatus: narrationStatus(line.text),
       onToggleTranslation: () => _toggleTranslation(index),
       onSpeak: () => playNarration(line.text),
+      onSave: _saving || _isSaved(prompt) ? null : () => _save([prompt]),
     );
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.flashcards,
+    builder: (context, _) => _buildLesson(context),
+  );
+
+  Widget _buildLesson(BuildContext context) {
     final photo = widget.photo;
     final sentences = widget.lesson.sentences;
     final phrases = widget.lesson.phrases;
+    final savedAll = _prompts.every(_isSaved);
     final heading = Theme.of(
       context,
     ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800);
@@ -94,16 +142,24 @@ class _PictureLessonPageState extends State<PictureLessonPage>
                   fontWeight: FontWeight.w700,
                 ),
               ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: _saving || savedAll ? null : () => _save(_prompts),
+                icon: Icon(
+                  savedAll ? Icons.bookmark_added : Icons.bookmark_add_outlined,
+                ),
+                label: Text(savedAll ? '整课已保存' : '保存整课到知识库'),
+              ),
               const SizedBox(height: 15),
               Text('场景描述', style: heading),
               const SizedBox(height: 10),
               for (var i = 0; i < sentences.length; i++)
-                _line(sentences[i], i, '朗读句子 ${i + 1}'),
+                _line(i, '朗读句子 ${i + 1}'),
               const SizedBox(height: 12),
               Text('实用词组', style: heading),
               const SizedBox(height: 10),
               for (var i = 0; i < phrases.length; i++)
-                _line(phrases[i], sentences.length + i, '朗读词组 ${i + 1}'),
+                _line(sentences.length + i, '朗读词组 ${i + 1}'),
             ],
           ),
         ),
@@ -115,19 +171,23 @@ class _PictureLessonPageState extends State<PictureLessonPage>
 class _StudyLineCard extends StatelessWidget {
   const _StudyLineCard({
     required this.line,
+    required this.saved,
     required this.revealed,
     required this.audioLabel,
     required this.audioStatus,
     required this.onToggleTranslation,
     required this.onSpeak,
+    required this.onSave,
   });
 
   final StudyLine line;
+  final bool saved;
   final bool revealed;
   final String audioLabel;
   final String? audioStatus;
   final VoidCallback onToggleTranslation;
   final VoidCallback onSpeak;
+  final VoidCallback? onSave;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -168,6 +228,11 @@ class _StudyLineCard extends StatelessWidget {
                 ),
               ],
             ),
+          ),
+          IconButton(
+            onPressed: onSave,
+            tooltip: saved ? '已保存闪卡' : '保存为闪卡',
+            icon: Icon(saved ? Icons.bookmark : Icons.bookmark_border_outlined),
           ),
           IconButton(
             onPressed: onSpeak,

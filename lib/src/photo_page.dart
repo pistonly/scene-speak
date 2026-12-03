@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import 'cafe_sample.dart';
 import 'design.dart';
+import 'flashcard_store.dart';
 import 'lesson_page.dart';
 import 'model_sheet.dart';
 import 'model_store.dart';
@@ -20,6 +21,7 @@ class PhotoPage extends StatefulWidget {
     required this.photo,
     required this.store,
     required this.tutor,
+    required this.flashcards,
     required this.language,
     required this.level,
   });
@@ -27,6 +29,7 @@ class PhotoPage extends StatefulWidget {
   final Uint8List? photo;
   final ModelStore store;
   final LocalTutor tutor;
+  final FlashcardStore flashcards;
   final PracticeLanguage language;
   final PracticeLevel level;
 
@@ -97,6 +100,7 @@ class _PhotoPageState extends State<PhotoPage> {
       MaterialPageRoute(
         builder: (_) => PictureLessonPage(
           lesson: lesson,
+          flashcards: widget.flashcards,
           language: widget.language,
           level: widget.level,
           photo: widget.photo,

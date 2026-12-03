@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -5,16 +6,24 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import 'design.dart';
+import 'flashcard_pages.dart';
+import 'flashcard_store.dart';
 import 'model_sheet.dart';
 import 'model_store.dart';
 import 'photo_page.dart';
 import 'practice.dart';
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.store, required this.tutor});
+  const HomePage({
+    super.key,
+    required this.store,
+    required this.tutor,
+    required this.flashcards,
+  });
 
   final ModelStore store;
   final LocalTutor tutor;
+  final FlashcardStore flashcards;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -25,13 +34,36 @@ class _HomePageState extends State<HomePage> {
   var _language = PracticeLanguage.english;
   var _level = PracticeLevel.beginner;
   var _picking = false;
+  Timer? _midnight;
+  late final AppLifecycleListener _lifecycle;
 
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(onResume: _refreshReviewDate);
+    _scheduleMidnight();
     if (Platform.isAndroid) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _restorePhoto());
     }
+  }
+
+  @override
+  void dispose() {
+    _midnight?.cancel();
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  void _refreshReviewDate() {
+    setState(() {});
+    _scheduleMidnight();
+  }
+
+  void _scheduleMidnight() {
+    _midnight?.cancel();
+    final now = DateTime.now();
+    final tomorrow = DateTime(now.year, now.month, now.day + 1);
+    _midnight = Timer(tomorrow.difference(now), _refreshReviewDate);
   }
 
   Future<void> _restorePhoto() async {
@@ -88,6 +120,7 @@ class _HomePageState extends State<HomePage> {
           photo: photo,
           store: widget.store,
           tutor: widget.tutor,
+          flashcards: widget.flashcards,
           language: _language,
           level: _level,
         ),
@@ -219,6 +252,48 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ],
                 ),
+              ),
+              const SizedBox(height: 16),
+              ListenableBuilder(
+                listenable: widget.flashcards,
+                builder: (context, _) {
+                  final store = widget.flashcards;
+                  return Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: !store.ready
+                            ? null
+                            : () => Navigator.of(context).push<void>(
+                                MaterialPageRoute(
+                                  builder: (_) => FlashcardReviewPage(
+                                    store: store,
+                                    entries: store.due,
+                                    scheduled: true,
+                                  ),
+                                ),
+                              ),
+                        icon: const Icon(Icons.style_outlined, size: 19),
+                        label: Text(
+                          store.ready ? '今日复习 · ${store.due.length}' : '今日复习',
+                        ),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () => Navigator.of(context).push<void>(
+                          MaterialPageRoute(
+                            builder: (_) => FlashcardLibraryPage(store: store),
+                          ),
+                        ),
+                        icon: const Icon(
+                          Icons.collections_bookmark_outlined,
+                          size: 19,
+                        ),
+                        label: const Text('知识库'),
+                      ),
+                    ],
+                  );
+                },
               ),
               const SizedBox(height: 16),
               _SampleCard(onTap: () => _showPhoto()),

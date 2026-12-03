@@ -7,6 +7,8 @@
 
 当前支持英语、日语、法语、西班牙语，以及入门、进阶两档。首页的「咖啡店点单」提供无需下载模型的英语示例，也可以把同一张菜单交给模型生成新的练习。
 
+「看图学」结果页可逐条保存句子和词组，也可保存整课。闪卡按照片归入「知识库」，照片和进度保存在本机。「今日复习」先显示照片和中文提示，翻卡后可朗读答案，并按记得、模糊或忘记安排下次复习。
+
 ## 在 iOS 模拟器中运行
 
 项目支持 iOS 16.4 及以上。本机使用 Flutter 3.47 和 Xcode 27 验证。Xcode 27 可在 Device Hub 中查看模拟器。首次构建需要联网获取依赖与 SwiftPM 运行库。Flutter 的 Swift Package Manager 集成需保持开启，系统语音插件使用 CocoaPods。
@@ -40,7 +42,7 @@ flutter build apk --target-platform android-arm64
 
 ```sh
 flutter analyze
-flutter test test/widget_test.dart
+flutter test
 flutter test integration_test/local_model_test.dart -d <模拟器设备 ID> --no-uninstall
 ```
 
