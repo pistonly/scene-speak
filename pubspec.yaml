@@ -1,0 +1,36 @@
+name: scene_speak
+description: 手机端拍照外语情景练习
+publish_to: 'none'
+version: 1.0.1+2
+
+environment:
+  sdk: ^3.10.7
+  flutter: '>=3.38.6'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  image_picker: ^1.2.1
+  path_provider: ^2.1.6
+  llamadart: 0.24.0
+  llamadart_llama_cpp_flutter: 0.24.0
+  flutter_tts: ^4.2.5
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+hooks:
+  user_defines:
+    llamadart:
+      llamadart_native_runtimes: [llama_cpp]
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/cafe-menu.jpg
