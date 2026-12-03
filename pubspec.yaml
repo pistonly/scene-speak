@@ -1,7 +1,7 @@
 name: scene_speak
 description: 手机端拍照外语情景练习
 publish_to: 'none'
-version: 1.0.1+2
+version: 1.1.0+3
 
 environment:
   sdk: ^3.10.7

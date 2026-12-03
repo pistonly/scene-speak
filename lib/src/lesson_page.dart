@@ -1,12 +1,9 @@
-import 'dart:async';
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_tts/flutter_tts.dart';
 
 import 'cafe_sample.dart';
 import 'design.dart';
+import 'narration.dart';
 import 'practice.dart';
 
 class LessonPage extends StatefulWidget {
@@ -29,44 +26,28 @@ class LessonPage extends StatefulWidget {
   State<LessonPage> createState() => _LessonPageState();
 }
 
-class _LessonPageState extends State<LessonPage> {
+class _LessonPageState extends State<LessonPage> with Narration<LessonPage> {
+  @override
+  PracticeLanguage get narrationLanguage => widget.language;
+
   final _draft = TextEditingController();
   final _scroll = ScrollController();
   final _focus = FocusNode();
-  final _voice = FlutterTts();
   final _history = <PracticeTurn>[];
   String? _pending;
   String? _error;
   TurnResult? _lastReply;
   var _hintVisible = false;
-  String? _speechText;
-  Completer<bool>? _speechResult;
-  var _speechStarted = false;
-  var _iosPlaybackActive = false;
 
   Scenario get _scenario => widget.scenario;
   bool get _done => _history.length == roundCount;
   String get _hint => _lastReply?.hint ?? _scenario.hint;
 
   @override
-  void initState() {
-    super.initState();
-    _voice.setStartHandler(() {
-      if (mounted && _speechResult?.isCompleted == false) {
-        setState(() => _speechStarted = true);
-      }
-    });
-    _voice.setCompletionHandler(() => _finishSpeech(_speechStarted));
-    _voice.setCancelHandler(() => _finishSpeech(false));
-    _voice.setErrorHandler((_) => _finishSpeech(false));
-  }
-
-  @override
   void dispose() {
     _draft.dispose();
     _scroll.dispose();
     _focus.dispose();
-    if (_speechText != null) unawaited(_stopSpeech());
     super.dispose();
   }
 
@@ -136,114 +117,6 @@ class _LessonPageState extends State<LessonPage> {
     );
     setState(() => _hintVisible = false);
     _focus.requestFocus();
-  }
-
-  Future<void> _speak(String text) async {
-    if (_speechText != null || text.trim().isEmpty) return;
-    final result = Completer<bool>();
-    _speechResult = result;
-    setState(() {
-      _speechText = text;
-      _speechStarted = false;
-    });
-    Timer? startTimeout;
-    try {
-      if (!await _selectSpeechLanguage()) {
-        _showSpeechMessage('系统缺少${widget.language.label}语音，请在系统设置中添加。');
-        return;
-      }
-      await _voice.setSpeechRate(0.43);
-      if (!mounted) return;
-      if (Platform.isIOS) {
-        // User-initiated speech is media playback, including in silent mode.
-        final configured = await _voice.setIosAudioCategory(
-          IosTextToSpeechAudioCategory.playback,
-          [IosTextToSpeechAudioCategoryOptions.mixWithOthers],
-          IosTextToSpeechAudioMode.spokenAudio,
-        );
-        if (configured != 1) throw StateError('Cannot configure audio session');
-        if (!mounted) return;
-        _iosPlaybackActive = await _voice.setSharedInstance(true) == 1;
-        if (!_iosPlaybackActive) {
-          throw StateError('Cannot activate audio session');
-        }
-      }
-      if (!mounted) return;
-
-      // Cancellation on iOS is reported as an event. Waiting on the
-      // plugin's speak method for completion would leave it pending.
-      final accepted = await _voice
-          .speak(text)
-          .timeout(const Duration(seconds: 8));
-      startTimeout = Timer(const Duration(seconds: 8), () {
-        if (!_speechStarted) _finishSpeech(false);
-      });
-      if (accepted != 1 ||
-          !await result.future.timeout(const Duration(minutes: 1))) {
-        throw StateError('Speech did not complete');
-      }
-    } catch (error) {
-      debugPrint('Speech playback failed: $error');
-      await _stopSpeech();
-      _showSpeechMessage('朗读未能完成。请检查媒体音量或音频输出，再点一次重试。');
-    } finally {
-      startTimeout?.cancel();
-      await _deactivateSpeechAudio();
-      _speechResult = null;
-      if (mounted) setState(() => _speechText = null);
-    }
-  }
-
-  Future<bool> _selectSpeechLanguage() async {
-    final locale = widget.language.locale;
-    if (await _voice.setLanguage(locale) == 1) return true;
-
-    final language = locale.split('-').first.toLowerCase();
-    final available = await _voice.getLanguages;
-    if (available is! List) return false;
-    for (final voice in available.whereType<String>()) {
-      final sameLanguage =
-          voice.toLowerCase().split(RegExp('[-_]')).first == language;
-      if (sameLanguage && await _voice.setLanguage(voice) == 1) return true;
-    }
-    return false;
-  }
-
-  void _finishSpeech(bool completed) {
-    final result = _speechResult;
-    if (result != null && !result.isCompleted) result.complete(completed);
-  }
-
-  Future<void> _stopSpeech() async {
-    _finishSpeech(false);
-    try {
-      await _voice.stop();
-    } catch (error) {
-      debugPrint('Stopping speech failed: $error');
-    }
-    await _deactivateSpeechAudio();
-  }
-
-  Future<void> _deactivateSpeechAudio() async {
-    if (!_iosPlaybackActive) return;
-    _iosPlaybackActive = false;
-    try {
-      await _voice.setSharedInstance(false);
-    } catch (error) {
-      debugPrint('Deactivating speech audio failed: $error');
-    }
-  }
-
-  void _showSpeechMessage(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(message)));
-  }
-
-  String? _speechStatus(String text) {
-    if (_speechText != text) return null;
-    return _speechStarted ? '正在朗读' : '正在准备朗读';
   }
 
   void _restart() {
@@ -325,8 +198,8 @@ class _LessonPageState extends State<LessonPage> {
                       _ChatBubble(
                         label: _scenario.role,
                         text: _scenario.opening,
-                        onSpeak: () => _speak(_scenario.opening),
-                        speechStatus: _speechStatus(_scenario.opening),
+                        onSpeak: () => playNarration(_scenario.opening),
+                        speechStatus: narrationStatus(_scenario.opening),
                       ),
                       for (final turn in _history) ...[
                         _ChatBubble(
@@ -337,8 +210,8 @@ class _LessonPageState extends State<LessonPage> {
                         _ChatBubble(
                           label: _scenario.role,
                           text: turn.partner,
-                          onSpeak: () => _speak(turn.partner),
-                          speechStatus: _speechStatus(turn.partner),
+                          onSpeak: () => playNarration(turn.partner),
+                          speechStatus: narrationStatus(turn.partner),
                         ),
                       ],
                       if (_pending case final pending?) ...[
@@ -399,8 +272,8 @@ class _LessonPageState extends State<LessonPage> {
                       if (_done) ...[
                         _FeedbackCard(
                           reply: _lastReply!,
-                          onSpeak: () => _speak(_lastReply!.phrase),
-                          speechStatus: _speechStatus(_lastReply!.phrase),
+                          onSpeak: () => playNarration(_lastReply!.phrase),
+                          speechStatus: narrationStatus(_lastReply!.phrase),
                         ),
                         const SizedBox(height: 12),
                         OutlinedButton(

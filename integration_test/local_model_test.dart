@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:scene_speak/main.dart' as app;
 import 'package:scene_speak/src/lesson_page.dart';
+import 'package:scene_speak/src/picture_lesson_page.dart';
 
 Future<void> waitFor(
   WidgetTester tester,
@@ -23,15 +24,32 @@ Future<void> waitFor(
   }
 }
 
+Future<void> prepareModel(WidgetTester tester) async {
+  final ready = find.text('端侧模型就绪');
+  if (ready.evaluate().isEmpty) {
+    await tester.tap(find.text('端侧模型'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下载模型'));
+    await waitFor(tester, find.text('完成'), timeout: const Duration(minutes: 6));
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
+  }
+  expect(ready, findsOneWidget);
+}
+
+Future<void> openMenuSample(WidgetTester tester) async {
+  await tester.ensureVisible(find.text('试试示例'));
+  await tester.tap(find.text('试试示例'));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets('the sample narration starts and completes', (tester) async {
     app.main();
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('试试示例'));
-    await tester.tap(find.text('试试示例'));
-    await tester.pumpAndSettle();
+    await openMenuSample(tester);
     await tester.ensureVisible(find.text('开始英语示例'));
     await tester.tap(find.text('开始英语示例'));
     await tester.pumpAndSettle();
@@ -50,32 +68,85 @@ void main() {
     expect(find.byType(SnackBar), findsNothing);
   });
 
+  testWidgets('MiniCPM describes the picture with playable study lines', (
+    tester,
+  ) async {
+    app.main();
+    await tester.pumpAndSettle();
+    await prepareModel(tester);
+    await openMenuSample(tester);
+
+    final openPicture = find.text('看图学');
+    await tester.ensureVisible(openPicture);
+    await tester.tap(openPicture);
+    await waitFor(
+      tester,
+      find.byType(PictureLessonPage),
+      timeout: const Duration(minutes: 3),
+    );
+    await tester.pumpAndSettle();
+
+    final lesson = tester
+        .widget<PictureLessonPage>(find.byType(PictureLessonPage))
+        .lesson;
+    expect(lesson.sentences, hasLength(2));
+    expect(lesson.phrases, hasLength(3));
+    final description = lesson.sentences.map((line) => line.text).join(' ');
+    expect(
+      description,
+      matches(
+        RegExp(
+          r'coffee|menu|daybreak|latte|espresso|cup',
+          caseSensitive: false,
+        ),
+      ),
+    );
+    expect(
+      lesson.sentences.first.translation,
+      matches(RegExp(r'[\u4e00-\u9fff]')),
+    );
+
+    final translation = find.text(lesson.sentences.first.translation);
+    expect(translation, findsNothing);
+    await tester.tap(find.text('看中文').first);
+    await tester.pumpAndSettle();
+    expect(translation, findsOneWidget);
+    await tester.tap(find.text('收起中文'));
+    await tester.pumpAndSettle();
+    expect(translation, findsNothing);
+
+    final playSentence = find.byTooltip('朗读句子 1');
+    await tester.tap(playSentence);
+    await waitFor(
+      tester,
+      find.byTooltip('正在朗读'),
+      timeout: const Duration(seconds: 15),
+    );
+    await waitFor(tester, playSentence, timeout: const Duration(seconds: 20));
+    expect(find.byType(SnackBar), findsNothing);
+
+    final playPhrase = find.byTooltip('朗读词组 1');
+    await tester.scrollUntilVisible(playPhrase, 200);
+    await tester.tap(playPhrase);
+    await waitFor(
+      tester,
+      find.byTooltip('正在朗读'),
+      timeout: const Duration(seconds: 15),
+    );
+    await waitFor(tester, playPhrase, timeout: const Duration(seconds: 20));
+    expect(find.byType(SnackBar), findsNothing);
+  }, timeout: const Timeout(Duration(minutes: 12)));
+
   testWidgets('MiniCPM reads a menu and completes a local lesson', (
     tester,
   ) async {
     app.main();
     await tester.pumpAndSettle();
 
-    final ready = find.text('端侧模型就绪');
-    if (ready.evaluate().isEmpty) {
-      await tester.tap(find.text('端侧模型'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('下载模型'));
-      await waitFor(
-        tester,
-        find.text('完成'),
-        timeout: const Duration(minutes: 6),
-      );
-      await tester.tap(find.text('完成'));
-      await tester.pumpAndSettle();
-    }
-    expect(ready, findsOneWidget);
-
-    await tester.ensureVisible(find.text('试试示例'));
-    await tester.tap(find.text('试试示例'));
-    await tester.pumpAndSettle();
-    final generate = find.text('用模型生成 · 英语');
-    await tester.ensureVisible(generate);
+    await prepareModel(tester);
+    await openMenuSample(tester);
+    final generate = find.text('生成情景对话 · 英语');
+    await tester.scrollUntilVisible(generate, 150);
     await tester.tap(generate);
     await waitFor(
       tester,

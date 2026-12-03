@@ -142,7 +142,7 @@ class _HomePageState extends State<HomePage> {
               ),
               const SizedBox(height: 12),
               const Text(
-                '从一张照片开始，练习真实场景里的对话。',
+                '从一张照片开始，在真实场景里练外语。',
                 style: TextStyle(
                   fontSize: 14,
                   color: Palette.muted,

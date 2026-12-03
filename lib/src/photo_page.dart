@@ -9,7 +9,10 @@ import 'design.dart';
 import 'lesson_page.dart';
 import 'model_sheet.dart';
 import 'model_store.dart';
+import 'picture_lesson_page.dart';
 import 'practice.dart';
+
+enum _PhotoMode { picture, conversation }
 
 class PhotoPage extends StatefulWidget {
   const PhotoPage({
@@ -33,18 +36,25 @@ class PhotoPage extends StatefulWidget {
 
 class _PhotoPageState extends State<PhotoPage> {
   static const _platform = MethodChannel('scene_speak/platform');
-  var _generating = false;
+  _PhotoMode? _activeMode;
   String? _error;
+  PictureLesson? _pictureLesson;
+  Scenario? _scenario;
+
+  bool get _generating => _activeMode != null;
   bool get _sample => widget.photo == null;
 
-  Future<void> _generate() async {
-    if (_generating) return;
+  Future<T?> _generate<T>(
+    _PhotoMode mode,
+    Future<T> Function(Uint8List) create,
+  ) async {
+    if (_generating) return null;
     if (!widget.store.ready) {
       await showModelSheet(context, widget.store);
-      return;
+      return null;
     }
     setState(() {
-      _generating = true;
+      _activeMode = mode;
       _error = null;
     });
     try {
@@ -60,21 +70,51 @@ class _PhotoPageState extends State<PhotoPage> {
         source = bytes;
       }
 
-      final scenario = await widget.tutor.createScenario(
-        await _prepareForModel(source),
-        widget.language,
-      );
-      if (!mounted) return;
-      setState(() => _generating = false);
-      await _openLesson(scenario, demo: false);
+      return await create(await _prepareForModel(source));
     } catch (error) {
-      debugPrint('Scene generation failed: $error');
-      if (!mounted) return;
-      setState(() {
-        _generating = false;
-        _error = '这张照片暂时未能生成练习。可以重试，或选一张更清楚的照片。';
-      });
+      debugPrint('Photo exercise generation failed: $error');
+      _error = '这张照片暂时未能生成练习。可以重试，或选一张更清楚的照片。';
+      return null;
+    } finally {
+      if (mounted) setState(() => _activeMode = null);
     }
+  }
+
+  Future<void> _openPicture() async {
+    final lesson =
+        _pictureLesson ??
+        await _generate(
+          _PhotoMode.picture,
+          (input) => widget.tutor.describePicture(
+            input,
+            widget.language,
+            widget.level,
+          ),
+        );
+    if (lesson == null || !mounted) return;
+    _pictureLesson = lesson;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => PictureLessonPage(
+          lesson: lesson,
+          language: widget.language,
+          level: widget.level,
+          photo: widget.photo,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openConversation() async {
+    final scenario =
+        _scenario ??
+        await _generate(
+          _PhotoMode.conversation,
+          (input) => widget.tutor.createScenario(input, widget.language),
+        );
+    if (scenario == null || !mounted) return;
+    _scenario = scenario;
+    await _openLesson(scenario, demo: false);
   }
 
   Future<Uint8List> _prepareForModel(Uint8List bytes) async {
@@ -195,8 +235,8 @@ class _PhotoPageState extends State<PhotoPage> {
                       const SizedBox(height: 7),
                       Text(
                         _sample
-                            ? '试着点一杯咖啡，请店员把牛奶换成燕麦奶。'
-                            : '模型会根据照片中的线索安排一个角色和任务，然后陪你练三轮。',
+                            ? '用菜单学习怎么描述眼前的东西，或试着和店员点单。'
+                            : '听听眼前的东西怎么说，或用这张照片练三轮对话。',
                         style: const TextStyle(
                           height: 1.5,
                           color: Palette.muted,
@@ -205,9 +245,8 @@ class _PhotoPageState extends State<PhotoPage> {
                       ),
                       const SizedBox(height: 11),
                       Text(
-                        _sample
-                            ? '示例 · 英语 · 入门'
-                            : '${widget.language.label} · ${widget.level.label}',
+                        '${_sample ? '示例照片 · ' : ''}'
+                        '${widget.language.label} · ${widget.level.label}',
                         style: const TextStyle(
                           color: Palette.petrol,
                           fontWeight: FontWeight.w800,
@@ -222,17 +261,25 @@ class _PhotoPageState extends State<PhotoPage> {
                   Text(error, style: const TextStyle(color: Palette.error)),
                   const SizedBox(height: 10),
                 ],
-                if (_generating) ...[
+                if (_activeMode case final mode?) ...[
                   const LinearProgressIndicator(),
                   const SizedBox(height: 8),
-                  const Text(
-                    '正在本机读图并准备对话。首次载入模型可能需要一点时间。',
-                    style: TextStyle(color: Palette.muted),
+                  Text(
+                    mode == _PhotoMode.picture
+                        ? '正在本机读图并生成描述。'
+                        : '正在本机读图并准备对话。',
+                    style: const TextStyle(color: Palette.muted),
                   ),
                   const SizedBox(height: 12),
                 ],
+                FilledButton.icon(
+                  onPressed: _generating ? null : _openPicture,
+                  icon: const Icon(Icons.image_outlined, size: 19),
+                  label: const Text('看图学'),
+                ),
+                const SizedBox(height: 8),
                 if (_sample) ...[
-                  FilledButton.icon(
+                  OutlinedButton.icon(
                     onPressed: _generating
                         ? null
                         : () => _openLesson(CafeSample.scenario, demo: true),
@@ -240,19 +287,14 @@ class _PhotoPageState extends State<PhotoPage> {
                     label: const Text('开始英语示例'),
                   ),
                   const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    onPressed: _generating ? null : _generate,
-                    icon: const Icon(Icons.document_scanner_outlined, size: 19),
-                    label: Text(
-                      _generating ? '正在生成' : '用模型生成 · ${widget.language.label}',
-                    ),
+                ],
+                OutlinedButton.icon(
+                  onPressed: _generating ? null : _openConversation,
+                  icon: const Icon(Icons.chat_bubble_outline, size: 19),
+                  label: Text(
+                    _sample ? '生成情景对话 · ${widget.language.label}' : '情景对话',
                   ),
-                ] else
-                  FilledButton.icon(
-                    onPressed: _generating ? null : _generate,
-                    icon: const Icon(Icons.chat_bubble_outline, size: 19),
-                    label: Text(_generating ? '正在生成' : '生成练习'),
-                  ),
+                ),
               ],
             ),
           ),
