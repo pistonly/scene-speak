@@ -1,10 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'cafe_sample.dart';
 import 'design.dart';
+import 'model_sheet.dart';
+import 'model_store.dart';
 import 'narration.dart';
 import 'practice.dart';
+import 'practice_request.dart';
 
 class LessonPage extends StatefulWidget {
   const LessonPage({
@@ -35,9 +40,11 @@ class _LessonPageState extends State<LessonPage> with Narration<LessonPage> {
   final _focus = FocusNode();
   final _history = <PracticeTurn>[];
   String? _pending;
+  PracticeRequest? _request;
   String? _error;
   TurnResult? _lastReply;
   var _hintVisible = false;
+  var _modelIssue = false;
 
   Scenario get _scenario => widget.scenario;
   bool get _done => _history.length == roundCount;
@@ -45,10 +52,17 @@ class _LessonPageState extends State<LessonPage> with Narration<LessonPage> {
 
   @override
   void dispose() {
+    _leave();
     _draft.dispose();
     _scroll.dispose();
     _focus.dispose();
     super.dispose();
+  }
+
+  void _leave() {
+    final request = _request;
+    _request = null;
+    request?.cancel();
   }
 
   void _toBottom() {
@@ -64,14 +78,18 @@ class _LessonPageState extends State<LessonPage> with Narration<LessonPage> {
   }
 
   Future<void> _send() async {
-    final answer = _draft.text.trim();
+    final draft = _draft.value;
+    final answer = draft.text.trim();
     if (_pending != null || _done || answer.isEmpty) return;
+    final request = PracticeRequest();
     _draft.clear();
     _focus.unfocus();
     setState(() {
       _pending = answer;
+      _request = request;
       _error = null;
       _hintVisible = false;
+      _modelIssue = false;
     });
     _toBottom();
 
@@ -79,27 +97,41 @@ class _LessonPageState extends State<LessonPage> with Narration<LessonPage> {
       final tutor = widget.tutor;
       final result = tutor == null
           ? CafeSample.next(_history, answer)
-          : await tutor.continuePractice(
-              scenario: _scenario,
-              language: widget.language,
-              level: widget.level,
-              history: _history,
-              answer: answer,
+          : await request.run(
+              () => tutor.continuePractice(
+                scenario: _scenario,
+                language: widget.language,
+                level: widget.level,
+                history: List.unmodifiable(_history),
+                answer: answer,
+                request: request,
+              ),
+              timeout: const Duration(seconds: 90),
             );
-      if (!mounted) return;
+      if (!mounted || !identical(_request, request)) return;
       setState(() {
         _history.add(PracticeTurn(learner: answer, partner: result.reply));
         _pending = null;
+        _request = null;
         _lastReply = result;
       });
       _toBottom();
     } catch (error) {
-      debugPrint('Practice reply failed: $error');
-      if (!mounted) return;
-      _draft.text = answer;
+      if (!mounted || !identical(_request, request)) return;
+      if (error is! PracticeCancelled) {
+        debugPrint('Practice reply failed: $error');
+      }
+      _draft.value = draft;
       setState(() {
         _pending = null;
-        _error = '这次回复生成失败。你的回答已恢复，可以再次发送。';
+        _request = null;
+        _modelIssue = error is ModelUnavailableException;
+        _error = switch (error) {
+          PracticeCancelled() => '已取消生成，你的回答已恢复。',
+          TimeoutException() => '回复生成超时。你的回答已恢复，可以再次发送。',
+          ModelUnavailableException() => '本地模型暂时不可用。你的回答已恢复。',
+          _ => '这次回复生成失败。你的回答已恢复，可以再次发送。',
+        };
       });
       _toBottom();
     }
@@ -134,7 +166,9 @@ class _LessonPageState extends State<LessonPage> with Narration<LessonPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return PopScope(
-      canPop: _pending == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _leave();
+      },
       child: Scaffold(
         appBar: AppBar(
           title: Text(
@@ -142,6 +176,11 @@ class _LessonPageState extends State<LessonPage> with Narration<LessonPage> {
             style: const TextStyle(fontWeight: FontWeight.w800),
           ),
           actions: [
+            if (_pending != null)
+              TextButton(
+                onPressed: _request?.cancel,
+                child: const Text('取消生成'),
+              ),
             Padding(
               padding: const EdgeInsets.only(right: 22),
               child: Text(
@@ -245,6 +284,12 @@ class _LessonPageState extends State<LessonPage> with Narration<LessonPage> {
                           ),
                         ),
                       ],
+                      if (_modelIssue)
+                        TextButton(
+                          onPressed: () =>
+                              showModelSheet(context, widget.tutor!.store),
+                          child: const Text('检查端侧模型'),
+                        ),
                       if (_hintVisible)
                         SurfaceCard(
                           color: Palette.cream,

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -12,6 +13,7 @@ import 'model_sheet.dart';
 import 'model_store.dart';
 import 'picture_lesson_page.dart';
 import 'practice.dart';
+import 'practice_request.dart';
 
 enum _PhotoMode { picture, conversation }
 
@@ -40,46 +42,82 @@ class PhotoPage extends StatefulWidget {
 class _PhotoPageState extends State<PhotoPage> {
   static const _platform = MethodChannel('scene_speak/platform');
   _PhotoMode? _activeMode;
+  PracticeRequest? _request;
   String? _error;
+  var _modelIssue = false;
   PictureLesson? _pictureLesson;
   Scenario? _scenario;
 
   bool get _generating => _activeMode != null;
   bool get _sample => widget.photo == null;
 
+  void _leave() {
+    final request = _request;
+    _request = null;
+    request?.cancel();
+  }
+
+  @override
+  void dispose() {
+    _leave();
+    super.dispose();
+  }
+
   Future<T?> _generate<T>(
     _PhotoMode mode,
-    Future<T> Function(Uint8List) create,
+    Future<T> Function(Uint8List, PracticeRequest) create,
   ) async {
     if (_generating) return null;
     if (!widget.store.ready) {
       await showModelSheet(context, widget.store);
       return null;
     }
+    final request = PracticeRequest();
     setState(() {
       _activeMode = mode;
+      _request = request;
       _error = null;
+      _modelIssue = false;
     });
     try {
-      final bytes = widget.photo;
-      final Uint8List source;
-      if (bytes == null) {
-        final asset = await rootBundle.load(samplePhoto);
-        source = asset.buffer.asUint8List(
-          asset.offsetInBytes,
-          asset.lengthInBytes,
-        );
-      } else {
-        source = bytes;
-      }
-
-      return await create(await _prepareForModel(source));
+      return await request.run(() async {
+        final bytes = widget.photo;
+        final Uint8List source;
+        if (bytes == null) {
+          final asset = await rootBundle.load(samplePhoto);
+          source = asset.buffer.asUint8List(
+            asset.offsetInBytes,
+            asset.lengthInBytes,
+          );
+        } else {
+          source = bytes;
+        }
+        request.checkActive();
+        final prepared = await _prepareForModel(source);
+        request.checkActive();
+        return create(prepared, request);
+      }, timeout: const Duration(minutes: 3));
     } catch (error) {
-      debugPrint('Photo exercise generation failed: $error');
-      _error = '这张照片暂时未能生成练习。可以重试，或选一张更清楚的照片。';
+      if (!identical(_request, request)) return null;
+      _modelIssue = error is ModelUnavailableException;
+      _error = switch (error) {
+        PracticeCancelled() => '已取消生成。',
+        TimeoutException() => '生成超时。可以重试。',
+        ModelUnavailableException() => '本地模型暂时不可用，请检查模型文件。',
+        FormatException() => '未能生成符合练习语言的内容，请重试。',
+        _ => '这张照片暂时未能生成练习。可以重试，或选一张更清楚的照片。',
+      };
+      if (error is! PracticeCancelled) {
+        debugPrint('Photo exercise generation failed: $error');
+      }
       return null;
     } finally {
-      if (mounted) setState(() => _activeMode = null);
+      if (mounted && identical(_request, request)) {
+        setState(() {
+          _request = null;
+          _activeMode = null;
+        });
+      }
     }
   }
 
@@ -88,13 +126,18 @@ class _PhotoPageState extends State<PhotoPage> {
         _pictureLesson ??
         await _generate(
           _PhotoMode.picture,
-          (input) => widget.tutor.describePicture(
+          (input, request) => widget.tutor.describePicture(
             input,
             widget.language,
             widget.level,
+            request: request,
           ),
         );
-    if (lesson == null || !mounted) return;
+    if (lesson == null ||
+        !mounted ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
     _pictureLesson = lesson;
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
@@ -114,9 +157,17 @@ class _PhotoPageState extends State<PhotoPage> {
         _scenario ??
         await _generate(
           _PhotoMode.conversation,
-          (input) => widget.tutor.createScenario(input, widget.language),
+          (input, request) => widget.tutor.createScenario(
+            input,
+            widget.language,
+            request: request,
+          ),
         );
-    if (scenario == null || !mounted) return;
+    if (scenario == null ||
+        !mounted ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
     _scenario = scenario;
     await _openLesson(scenario, demo: false);
   }
@@ -188,9 +239,20 @@ class _PhotoPageState extends State<PhotoPage> {
   @override
   Widget build(BuildContext context) {
     return PopScope(
-      canPop: !_generating,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _leave();
+      },
       child: Scaffold(
-        appBar: AppBar(title: Text(_sample ? '咖啡店点单' : '练习照片')),
+        appBar: AppBar(
+          title: Text(_sample ? '咖啡店点单' : '练习照片'),
+          actions: [
+            if (_generating)
+              TextButton(
+                onPressed: _request?.cancel,
+                child: const Text('取消生成'),
+              ),
+          ],
+        ),
         body: SafeArea(
           top: false,
           child: PageWidth(
@@ -265,6 +327,11 @@ class _PhotoPageState extends State<PhotoPage> {
                   Text(error, style: const TextStyle(color: Palette.error)),
                   const SizedBox(height: 10),
                 ],
+                if (_modelIssue)
+                  TextButton(
+                    onPressed: () => showModelSheet(context, widget.store),
+                    child: const Text('检查端侧模型'),
+                  ),
                 if (_activeMode case final mode?) ...[
                   const LinearProgressIndicator(),
                   const SizedBox(height: 8),

@@ -4,6 +4,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:scene_speak/main.dart' as app;
 import 'package:scene_speak/src/lesson_page.dart';
 import 'package:scene_speak/src/picture_lesson_page.dart';
+import 'package:scene_speak/src/study_language.dart';
 
 Future<void> waitFor(
   WidgetTester tester,
@@ -26,10 +27,19 @@ Future<void> waitFor(
 
 Future<void> prepareModel(WidgetTester tester) async {
   final ready = find.text('端侧模型就绪');
+  final modelButton = find.text('端侧模型');
+  await waitFor(
+    tester,
+    find.byWidgetPredicate(
+      (widget) =>
+          widget is Text && const ['端侧模型就绪', '端侧模型'].contains(widget.data),
+    ),
+  );
   if (ready.evaluate().isEmpty) {
-    await tester.tap(find.text('端侧模型'));
+    await tester.tap(modelButton);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('下载模型'));
+    final repair = find.text('修复下载');
+    await tester.tap(repair.evaluate().isEmpty ? find.text('下载模型') : repair);
     await waitFor(tester, find.text('完成'), timeout: const Duration(minutes: 6));
     await tester.tap(find.text('完成'));
     await tester.pumpAndSettle();
@@ -45,6 +55,48 @@ Future<void> openMenuSample(WidgetTester tester) async {
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('the offline language check rejects mixed study text', (
+    tester,
+  ) async {
+    expect(await isPracticeText('Une avenue avec des arbres.', 'fr'), isTrue);
+    expect(
+      await isPracticeText(
+        'Une avenue avec des arbres. (The trees have yellow leaves.)',
+        'fr',
+      ),
+      isFalse,
+    );
+    expect(await isPracticeText('is yellow', 'fr', allowShort: true), isFalse);
+    expect(await isPracticeText('El tree has yellow leaves.', 'es'), isFalse);
+    expect(await isPracticeText('Los árboles bordean la calle.', 'es'), isTrue);
+    expect(
+      await copiedEnglishStudyWords(
+        'Los trees bordean la calle.',
+        'Trees line the street.',
+        'es',
+      ),
+      ['trees'],
+    );
+    expect(
+      await copiedEnglishStudyWords(
+        'La route longe un restaurant.',
+        'The route passes a restaurant.',
+        'fr',
+      ),
+      isEmpty,
+    );
+    expect(await isPracticeText('木々が道に並んでいます。', 'ja'), isTrue);
+    expect(await isPracticeText('きいろいはっぱがみえます。', 'ja'), isTrue);
+    expect(await isPracticeText('道路を走る摩托车が見えます。', 'ja'), isFalse);
+    expect(await isPracticeText('木々が sidewalk に並んでいます。', 'ja'), isFalse);
+    expect(isChineseStudyText('树木沿着街道排列。'), isTrue);
+    expect(isChineseStudyText('Yellow leaves cover the road'), isFalse);
+    expect(isChineseStudyText('木々が道に並んでいます。'), isFalse);
+    expect(isChineseStudyText('这条 avenue 上有很多树。'), isFalse);
+    expect(isChineseStudyText('这是 LED 指示牌。'), isTrue);
+    expect(isChineseStudyText('这是 Daybreak 咖啡店的菜单。'), isTrue);
+  });
 
   testWidgets('the sample narration starts and completes', (tester) async {
     app.main();
@@ -79,17 +131,23 @@ void main() {
     final openPicture = find.text('看图学');
     await tester.ensureVisible(openPicture);
     await tester.tap(openPicture);
+    final lessonPage = find.byType(PictureLessonPage);
     await waitFor(
       tester,
-      find.byType(PictureLessonPage),
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is PictureLessonPage ||
+            widget is Text &&
+                (widget.data ?? '').startsWith(RegExp(r'未能生成|生成超时|这张照片暂时')),
+      ),
       timeout: const Duration(minutes: 3),
     );
     await tester.pumpAndSettle();
 
-    final lesson = tester
-        .widget<PictureLessonPage>(find.byType(PictureLessonPage))
-        .lesson;
-    expect(lesson.sentences, hasLength(2));
+    expect(lessonPage, findsOneWidget);
+    final lesson = tester.widget<PictureLessonPage>(lessonPage).lesson;
+    expect(lesson.sentences, isNotEmpty);
+    expect(lesson.sentences.length, lessThanOrEqualTo(2));
     expect(lesson.phrases.length, lessThanOrEqualTo(3));
     final description = lesson.sentences.map((line) => line.text).join(' ');
     expect(description, isNot(matches(RegExp(r'[{}]'))));
@@ -114,10 +172,9 @@ void main() {
         ),
       ),
     );
-    expect(
-      lesson.sentences.first.translation,
-      matches(RegExp(r'[\u4e00-\u9fff]')),
-    );
+    for (final line in [...lesson.sentences, ...lesson.phrases]) {
+      expect(isChineseStudyText(line.translation), isTrue);
+    }
 
     final translation = find.text(lesson.sentences.first.translation);
     expect(translation, findsNothing);
@@ -141,7 +198,8 @@ void main() {
     if (lesson.phrases.isNotEmpty) {
       final playPhrase = find.byTooltip('朗读词组 1');
       await tester.scrollUntilVisible(playPhrase, 200);
-      await tester.tap(playPhrase);
+      await tester.pumpAndSettle();
+      await tester.tap(playPhrase.hitTestable());
       await waitFor(
         tester,
         find.byTooltip('正在朗读'),

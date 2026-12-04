@@ -38,6 +38,10 @@ android {
     }
 }
 
+dependencies {
+    implementation("com.google.mlkit:language-id:17.0.6")
+}
+
 kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17

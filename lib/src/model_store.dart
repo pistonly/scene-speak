@@ -6,7 +6,15 @@ import 'package:flutter/services.dart';
 import 'package:llamadart/llamadart.dart';
 import 'package:path_provider/path_provider.dart';
 
+class ModelUnavailableException implements Exception {
+  const ModelUnavailableException();
+}
+
 class ModelStore extends ChangeNotifier {
+  ModelStore({
+    Future<Directory> Function() cacheDirectory = getApplicationCacheDirectory,
+  }) : _getCacheDirectory = cacheDirectory;
+
   static const _network = MethodChannel('scene_speak/platform');
   static const _repo = 'openbmb/MiniCPM-V-4.7-1B-gguf';
   static const _revision = 'e81247fa2eac0d99e43aeac55da199221959af15';
@@ -38,61 +46,115 @@ class ModelStore extends ChangeNotifier {
       ),
   ];
 
-  final _entries = <String, ModelCacheEntry>{};
-  late final _setup = _initialize();
+  final Future<Directory> Function() _getCacheDirectory;
+  var _entries = <String, ModelCacheEntry>{};
+  Future<void>? _checkTask;
   ModelDownloadController? _download;
-  var _finishedBytes = 0;
+  var _cacheVersion = 0;
   var _activeBytes = 0;
   var _disposed = false;
   var _pauseRequested = false;
   var _running = false;
   var _checking = true;
+  var _rehashing = false;
   var _verifying = false;
+  var _needsRepair = false;
   String? _status;
 
   bool get checking => _checking;
   bool get running => _running;
   bool get ready => _entries.length == _weights.length;
   bool get verifying => _verifying;
+  bool get needsRepair => _needsRepair;
+  int get cacheVersion => _cacheVersion;
   String? get status => _status;
+  int get _finishedBytes => _weights.fold(
+    0,
+    (total, file) => total + (_entries.containsKey(file.name) ? file.bytes : 0),
+  );
   double get progress =>
-      ready ? 1 : (_finishedBytes + _activeBytes) / totalBytes;
+      ((_finishedBytes + _activeBytes) / totalBytes).clamp(0.0, 1.0);
   String get modelPath => _entries[_weights.first.name]!.filePath;
   String get projectorPath => _entries[_weights.last.name]!.filePath;
 
   Future<DefaultModelDownloadManager> _manager() async {
-    final cache = await getApplicationCacheDirectory();
+    final cache = await _getCacheDirectory();
     return DefaultModelDownloadManager.appPrivate(
       cacheDirectory: '${cache.path}/minicpm',
     );
   }
 
-  Future<void> _initialize() async {
+  Future<void> check({bool rehash = false}) {
+    if (_running || _disposed) return Future.value();
+    final current = _checkTask;
+    if (current != null) {
+      return rehash && !_rehashing
+          ? current.then((_) => check(rehash: true))
+          : current;
+    }
+    _rehashing = rehash;
+    return _checkTask = Future.microtask(() => _checkCached(rehash));
+  }
+
+  Future<void> _checkCached(bool rehash) async {
+    _checking = true;
+    _notify();
+    final entries = <String, ModelCacheEntry>{};
     try {
-      await _findCached(await _manager());
+      final manager = await _manager();
+      for (var i = 0; i < _weights.length; i++) {
+        final file = _weights[i];
+        final source = _sources[i];
+        final existed =
+            _entries.containsKey(file.name) ||
+            await manager.get(source.cacheKey) != null;
+        try {
+          final entry = await manager.ensureModel(
+            source,
+            options: ModelLoadOptions(
+              cachePolicy: ModelCachePolicy.cacheOnly,
+              sha256: file.sha256,
+              // A directory override asks the manager to recompute the hash.
+              cacheDirectory: rehash ? manager.defaultCacheDirectory : null,
+            ),
+          );
+          if (entry.bytes == file.bytes) entries[file.name] = entry;
+        } on LlamaStateException {
+          // An absent or invalid cache entry is a cache-only miss.
+        }
+        if (existed && !entries.containsKey(file.name)) _needsRepair = true;
+      }
+      if (entries.length == _weights.length) {
+        _needsRepair = false;
+        if (rehash) _status = '模型文件校验通过。';
+      } else if (_needsRepair) {
+        _status = '模型文件缺失或损坏。可重新下载缺少的文件。';
+      }
     } catch (error) {
       debugPrint('Model cache check failed: $error');
-      _status = '未能检查本地模型。可重试下载。';
+      _status = '未能检查本地模型。请重新校验。';
     } finally {
+      if (_entries.length != entries.length ||
+          entries.entries.any((item) {
+            return _entries[item.key]?.filePath != item.value.filePath;
+          })) {
+        _cacheVersion++;
+      }
+      _entries = entries;
+      _activeBytes = 0;
       _checking = false;
+      _checkTask = null;
       _notify();
     }
   }
 
-  Future<void> _findCached(DefaultModelDownloadManager manager) async {
-    _entries.clear();
-    _finishedBytes = 0;
-    for (var i = 0; i < _weights.length; i++) {
-      final file = _weights[i];
-      final entry = await manager.get(_sources[i].cacheKey);
-      if (entry?.bytes == file.bytes && entry?.sha256 == file.sha256) {
-        _entries[file.name] = entry!;
-        _finishedBytes += file.bytes;
-      }
+  Future<void> checkAfterLoadFailure() async {
+    await check(rehash: true);
+    if (ready) {
+      _status = '模型文件校验通过，但暂时无法加载。请重试生成。';
+      _notify();
     }
   }
-
-  Future<void> check() => _setup;
 
   Future<void> download() async {
     await check();
@@ -135,9 +197,13 @@ class ModelStore extends ChangeNotifier {
                 fetch,
                 findProxyFromEnvironment: (_, _) => 'PROXY $proxy',
               ));
+        if (entry.bytes != file.bytes) {
+          throw StateError('Unexpected size for ${file.name}');
+        }
         _activeBytes = 0;
         _entries[file.name] = entry;
-        _finishedBytes += file.bytes;
+        _cacheVersion++;
+        if (ready) _needsRepair = false;
         _notify();
       }
     } catch (error) {

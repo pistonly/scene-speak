@@ -1,5 +1,6 @@
 import CFNetwork
 import Flutter
+import NaturalLanguage
 import UIKit
 
 @main
@@ -24,6 +25,21 @@ import UIKit
         #else
           result(false)
         #endif
+        return
+      }
+      if call.method == "identifyStudyLanguage" {
+        guard let text = call.arguments as? String else {
+          result(nil)
+          return
+        }
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(text)
+        let hypotheses = recognizer.languageHypotheses(withMaximum: 8)
+        result(Dictionary(uniqueKeysWithValues: hypotheses.map { ($0.key.rawValue, $0.value) }))
+        return
+      }
+      if call.method == "isJapaneseKanji" {
+        result((call.arguments as? String)?.canBeConverted(to: .shiftJIS) ?? false)
         return
       }
       guard call.method == "modelDownloadProxy" else {
