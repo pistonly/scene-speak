@@ -1,0 +1,101 @@
+--- a/tools/mtmd/mtmd-model.h
++++ b/tools/mtmd/mtmd-model.h
+@@ -1159,6 +1159,8 @@
+     // weights
+     ggml_context_ptr        ctx_data;
+     ggml_backend_buffer_ptr buf;
++    ggml_context_ptr packed_ctx;
++    ggml_backend_buffer_ptr packed_buf;
+     std::map<ggml_backend_dev_t, size_t> mem_weights;
+ 
+     // embeddings
+--- a/tools/mtmd/mtmd-model.cpp
++++ b/tools/mtmd/mtmd-model.cpp
+@@ -7,6 +7,7 @@
+ #include "ggml-alloc.h"
+ #include "ggml-backend.h"
+ #include "gguf.h"
++#include "vivo-projector.h"
+ 
+ #include <algorithm>
+ #include <cassert>
+@@ -1506,6 +1507,12 @@
+             /*.mem_buffer =*/ NULL,
+             /*.no_alloc =*/ true,
+         };
++        auto packed_buft = vivo_projector::buffer_type(model, ctx_meta.get(), buft);
++        if (packed_buft) {
++            model.packed_ctx.reset(ggml_init(params));
++            if (!model.packed_ctx) throw std::runtime_error("Cannot allocate packed vision context");
++            hparams.n_ff = 4320;
++        }
+         model.ctx_data.reset(ggml_init(params));
+         if (!model.ctx_data) {
+             throw std::runtime_error(mtmd_format("%s: failed to init ggml context\n", __func__));
+@@ -1524,7 +1531,7 @@
+             }
+             if (cur) {
+                 tensors_to_load.push_back(cur);
+-                ggml_tensor * data_tensor = ggml_dup_tensor(model.ctx_data.get(), cur);
++                ggml_tensor * data_tensor = vivo_projector::make_tensor(cur, model.ctx_data.get(), model.packed_ctx.get());
+                 ggml_set_name(data_tensor, cur->name);
+                 loaded_tensor_names.insert(name);
+                 cur = data_tensor;
+@@ -4443,12 +4450,19 @@
+             // alloc memory and offload data
+             model.buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(model.ctx_data.get(), buft));
+             ggml_backend_buffer_set_usage(model.buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++            if (packed_buft && ggml_get_first_tensor(model.packed_ctx.get())) {
++                model.packed_buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(model.packed_ctx.get(), packed_buft));
++                if (!model.packed_buf) throw std::runtime_error("Cannot allocate packed vision weights");
++                ggml_backend_buffer_set_usage(model.packed_buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++            }
+             // read the weight from file
+             if (!no_alloc) {
+                 size_t data_loaded = 0;
+                 for (auto & t : tensors_to_load) {
+                     ggml_tensor * cur = ggml_get_tensor(model.ctx_data.get(), t->name);
+-                    GGML_ASSERT(cur && "tensor not found in ctx_data");
++                    const bool packed = cur == nullptr && model.packed_ctx;
++                    if (packed) cur = ggml_get_tensor(model.packed_ctx.get(), t->name);
++                    GGML_ASSERT(cur && "tensor not found in weight contexts");
+                     auto it_off = tensor_offset.find(t->name);
+                     GGML_ASSERT(it_off != tensor_offset.end() && "no offset for tensor");
+                     const size_t offset = it_off->second;
+@@ -4456,8 +4470,11 @@
+                     if (!fin) {
+                         throw std::runtime_error(mtmd_format("%s: failed to seek for tensor %s\n", __func__, t->name));
+                     }
+-                    size_t num_bytes = ggml_nbytes(cur);
+-                    if (ggml_backend_buft_is_host(buft)) {
++                    size_t num_bytes = ggml_nbytes(t);
++                    if (packed) {
++                        vivo_projector::read_weights(fin, t, cur);
++                    } else if (ggml_backend_buft_is_host(buft)) {
++                        if (ggml_nbytes(cur) > num_bytes) memset(cur->data, 0, ggml_nbytes(cur));
+                         // for the CPU and Metal backend, we can read directly into the tensor
+                         fin.read(reinterpret_cast<char *>(cur->data), num_bytes);
+                     } else {
+--- a/tools/mtmd/mtmd.cpp
++++ b/tools/mtmd/mtmd.cpp
+@@ -960,13 +960,18 @@
+         }
+ 
+         // no_alloc only measures memory, nothing is computed
+-        backends = std::make_unique<mtmd_backends>(device, no_alloc ? 1 : ctx_params.n_threads, max_nodes,
++        const bool packed_vision = models.v && models.v->packed_buf != nullptr;
++        if (packed_vision) {
++            n_threads = 8;
++            LOG_INF("MiniCPM vision: Arm I8MM, eight CPU threads\n");
++        }
++        backends = std::make_unique<mtmd_backends>(device, no_alloc ? 1 : n_threads, max_nodes,
+                                                    ctx_params.cb_eval, ctx_params.cb_eval_user_data);
+ 
+         // like llama_context::sched_reserve(), each warmup reserves its graph on the shared scheduler
+         mtmd_subctx_params sctx_params {
+             /* flash_attn_type   */ mtmd_to_flash_attn_type(ctx_params.flash_attn_type),
+-            /* warmup            */ ctx_params.warmup,
++            /* warmup            */ ctx_params.warmup && !packed_vision,
+         };
+         if (models.v) {
+             ctx_v = std::make_unique<mtmd_subcontext>(*models.v, *backends, sctx_params);

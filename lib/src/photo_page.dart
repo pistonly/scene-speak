@@ -15,7 +15,18 @@ import 'picture_lesson_page.dart';
 import 'practice.dart';
 import 'practice_request.dart';
 
-enum _PhotoMode { picture, conversation }
+enum _PhotoMode {
+  picture('看图学表达', '学几句描述照片的外语，点一下听发音。', Icons.image_outlined),
+  conversation('练情景对话', '扮演照片场景里的角色，完成三轮对话。', Icons.chat_bubble_outline);
+
+  const _PhotoMode(this.label, this.description, this.icon);
+
+  final String label;
+  final String description;
+  final IconData icon;
+}
+
+typedef _CustomPractice = ({_PhotoMode mode, String goal});
 
 class PhotoPage extends StatefulWidget {
   const PhotoPage({
@@ -47,9 +58,16 @@ class _PhotoPageState extends State<PhotoPage> {
   var _modelIssue = false;
   PictureLesson? _pictureLesson;
   Scenario? _scenario;
+  _CustomPractice? _customPractice;
 
   bool get _generating => _activeMode != null;
   bool get _sample => widget.photo == null;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(widget.tutor.prepareForPhoto());
+  }
 
   void _leave() {
     final request = _request;
@@ -121,9 +139,14 @@ class _PhotoPageState extends State<PhotoPage> {
     }
   }
 
-  Future<void> _openPicture() async {
+  Future<void> _openPicture({String? goal}) async {
+    final timing =
+        const bool.fromEnvironment('PHOTO_BENCHMARK') &&
+            (goal != null || _pictureLesson == null)
+        ? (Stopwatch()..start())
+        : null;
     final lesson =
-        _pictureLesson ??
+        (goal == null ? _pictureLesson : null) ??
         await _generate(
           _PhotoMode.picture,
           (input, request) => widget.tutor.describePicture(
@@ -131,6 +154,7 @@ class _PhotoPageState extends State<PhotoPage> {
             widget.language,
             widget.level,
             request: request,
+            practiceGoal: goal,
           ),
         );
     if (lesson == null ||
@@ -138,7 +162,14 @@ class _PhotoPageState extends State<PhotoPage> {
         ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
-    _pictureLesson = lesson;
+    if (goal == null) _pictureLesson = lesson;
+    if (timing != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        debugPrint(
+          'Photo benchmark result ms=${timing.elapsedMilliseconds} sentences=${lesson.sentences.length} phrases=${lesson.phrases.length}',
+        );
+      });
+    }
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => PictureLessonPage(
@@ -152,15 +183,17 @@ class _PhotoPageState extends State<PhotoPage> {
     );
   }
 
-  Future<void> _openConversation() async {
+  Future<void> _openConversation({String? goal}) async {
     final scenario =
-        _scenario ??
+        (goal == null ? _scenario : null) ??
         await _generate(
           _PhotoMode.conversation,
           (input, request) => widget.tutor.createScenario(
             input,
             widget.language,
             request: request,
+            level: widget.level,
+            practiceGoal: goal,
           ),
         );
     if (scenario == null ||
@@ -168,8 +201,26 @@ class _PhotoPageState extends State<PhotoPage> {
         ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
-    _scenario = scenario;
+    if (goal == null) _scenario = scenario;
     await _openLesson(scenario, demo: false);
+  }
+
+  Future<void> _openCustom() async {
+    final practice = await showModalBottomSheet<_CustomPractice>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      isScrollControlled: true,
+      backgroundColor: Palette.surface,
+      builder: (_) =>
+          _CustomPracticeSheet(sample: _sample, initial: _customPractice),
+    );
+    if (practice == null || !mounted) return;
+    _customPractice = practice;
+    await switch (practice.mode) {
+      _PhotoMode.picture => _openPicture(goal: practice.goal),
+      _PhotoMode.conversation => _openConversation(goal: practice.goal),
+    };
   }
 
   Future<Uint8List> _prepareForModel(Uint8List bytes) async {
@@ -291,25 +342,14 @@ class _PhotoPageState extends State<PhotoPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        _sample ? '一杯燕麦奶拿铁' : '用这张照片练习',
-                        style: const TextStyle(
+                      const Text(
+                        '用这张照片练什么？',
+                        style: TextStyle(
                           fontSize: 21,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
                       const SizedBox(height: 7),
-                      Text(
-                        _sample
-                            ? '用菜单学习怎么描述眼前的东西，或试着和店员点单。'
-                            : '听听眼前的东西怎么说，或用这张照片练三轮对话。',
-                        style: const TextStyle(
-                          height: 1.5,
-                          color: Palette.muted,
-                          fontSize: 14,
-                        ),
-                      ),
-                      const SizedBox(height: 11),
                       Text(
                         '${_sample ? '示例照片 · ' : ''}'
                         '${widget.language.label} · ${widget.level.label}',
@@ -343,10 +383,9 @@ class _PhotoPageState extends State<PhotoPage> {
                   ),
                   const SizedBox(height: 12),
                 ],
-                FilledButton.icon(
+                _PracticeOption(
+                  mode: _PhotoMode.picture,
                   onPressed: _generating ? null : _openPicture,
-                  icon: const Icon(Icons.image_outlined, size: 19),
-                  label: const Text('看图学'),
                 ),
                 const SizedBox(height: 8),
                 if (_sample) ...[
@@ -359,12 +398,16 @@ class _PhotoPageState extends State<PhotoPage> {
                   ),
                   const SizedBox(height: 8),
                 ],
-                OutlinedButton.icon(
+                _PracticeOption(
+                  mode: _PhotoMode.conversation,
                   onPressed: _generating ? null : _openConversation,
-                  icon: const Icon(Icons.chat_bubble_outline, size: 19),
-                  label: Text(
-                    _sample ? '生成情景对话 · ${widget.language.label}' : '情景对话',
-                  ),
+                  label: _sample ? '生成情景对话 · ${widget.language.label}' : null,
+                ),
+                const SizedBox(height: 4),
+                TextButton.icon(
+                  onPressed: _generating ? null : _openCustom,
+                  icon: const Icon(Icons.tune, size: 19),
+                  label: const Text('自定义练习'),
                 ),
               ],
             ),
@@ -373,4 +416,156 @@ class _PhotoPageState extends State<PhotoPage> {
       ),
     );
   }
+}
+
+class _PracticeOption extends StatelessWidget {
+  const _PracticeOption({
+    required this.mode,
+    required this.onPressed,
+    this.label,
+  });
+
+  final _PhotoMode mode;
+  final VoidCallback? onPressed;
+  final String? label;
+
+  @override
+  Widget build(BuildContext context) {
+    final content = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 11),
+      child: Row(
+        children: [
+          Icon(mode.icon, size: 21),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label ?? mode.label),
+                const SizedBox(height: 3),
+                Text(
+                  mode.description,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w400,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    return mode == _PhotoMode.picture
+        ? FilledButton(onPressed: onPressed, child: content)
+        : OutlinedButton(onPressed: onPressed, child: content);
+  }
+}
+
+class _CustomPracticeSheet extends StatefulWidget {
+  const _CustomPracticeSheet({required this.sample, required this.initial});
+
+  final bool sample;
+  final _CustomPractice? initial;
+
+  @override
+  State<_CustomPracticeSheet> createState() => _CustomPracticeSheetState();
+}
+
+class _CustomPracticeSheetState extends State<_CustomPracticeSheet> {
+  late var _mode = widget.initial?.mode ?? _PhotoMode.picture;
+  late final _goal = TextEditingController(text: widget.initial?.goal);
+
+  List<String> get _examples => switch (_mode) {
+    _PhotoMode.picture => const ['用简单句描述这张照片', '重点描述照片里的颜色和位置'],
+    _PhotoMode.conversation when widget.sample => const [
+      '你当店员，我来点一杯拿铁',
+      '我想问店员能不能换成燕麦奶',
+    ],
+    _PhotoMode.conversation => const ['像朋友一样聊聊照片里最有趣的细节', '你当照片场景里的人，我来问你一个问题'],
+  };
+
+  @override
+  void dispose() {
+    _goal.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+    child: SafeArea(
+      top: false,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '自定义练习',
+              style: Theme.of(
+                context,
+              ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final mode in _PhotoMode.values)
+                  ChoiceChip(
+                    label: Text(mode.label),
+                    selected: _mode == mode,
+                    onSelected: (_) => setState(() => _mode = mode),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            const Text('参考示例', style: TextStyle(color: Palette.muted)),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final example in _examples)
+                  ActionChip(
+                    label: Text(example),
+                    onPressed: () => _goal.value = TextEditingValue(
+                      text: example,
+                      selection: TextSelection.collapsed(
+                        offset: example.length,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _goal,
+              maxLines: 2,
+              maxLength: 160,
+              decoration: const InputDecoration(
+                labelText: '你想练什么？',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 6),
+            ValueListenableBuilder(
+              valueListenable: _goal,
+              builder: (context, value, _) {
+                final goal = value.text.trim();
+                return FilledButton(
+                  onPressed: goal.isEmpty
+                      ? null
+                      : () => Navigator.of(
+                          context,
+                        ).pop((mode: _mode, goal: goal)),
+                  child: const Text('生成练习'),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }

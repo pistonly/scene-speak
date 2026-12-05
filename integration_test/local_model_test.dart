@@ -1,9 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:scene_speak/main.dart' as app;
+import 'package:scene_speak/src/home_page.dart';
 import 'package:scene_speak/src/lesson_page.dart';
+import 'package:scene_speak/src/photo_page.dart';
 import 'package:scene_speak/src/picture_lesson_page.dart';
+import 'package:scene_speak/src/practice.dart';
 import 'package:scene_speak/src/study_language.dart';
 
 Future<void> waitFor(
@@ -50,6 +56,26 @@ Future<void> prepareModel(WidgetTester tester) async {
 Future<void> openMenuSample(WidgetTester tester) async {
   await tester.ensureVisible(find.text('试试示例'));
   await tester.tap(find.text('试试示例'));
+  await tester.pumpAndSettle();
+}
+
+Future<void> openCustomPractice(WidgetTester tester) async {
+  final custom = find.text('自定义练习');
+  await tester.scrollUntilVisible(custom, 150);
+  await tester.tap(custom);
+  await tester.pumpAndSettle();
+}
+
+Future<void> waitForPhotoLesson<T extends Widget>(WidgetTester tester) async {
+  final outcome = find.byWidgetPredicate(
+    (widget) =>
+        widget is T ||
+        widget is Text &&
+            (widget.data ?? '').startsWith(RegExp(r'未能生成|生成超时|这张照片暂时')),
+  );
+  await waitFor(tester, outcome, timeout: const Duration(minutes: 3));
+  final widget = outcome.evaluate().first.widget;
+  if (widget is Text) fail(widget.data!);
   await tester.pumpAndSettle();
 }
 
@@ -128,21 +154,11 @@ void main() {
     await prepareModel(tester);
     await openMenuSample(tester);
 
-    final openPicture = find.text('看图学');
+    final openPicture = find.text('看图学表达');
     await tester.ensureVisible(openPicture);
     await tester.tap(openPicture);
     final lessonPage = find.byType(PictureLessonPage);
-    await waitFor(
-      tester,
-      find.byWidgetPredicate(
-        (widget) =>
-            widget is PictureLessonPage ||
-            widget is Text &&
-                (widget.data ?? '').startsWith(RegExp(r'未能生成|生成超时|这张照片暂时')),
-      ),
-      timeout: const Duration(minutes: 3),
-    );
-    await tester.pumpAndSettle();
+    await waitForPhotoLesson<PictureLessonPage>(tester);
 
     expect(lessonPage, findsOneWidget);
     final lesson = tester.widget<PictureLessonPage>(lessonPage).lesson;
@@ -272,5 +288,92 @@ void main() {
     expect(find.text('练习反馈'), findsOneWidget);
     expect(find.text('下次可以这样说'), findsOneWidget);
     expect(find.byTooltip('朗读这句话'), findsOneWidget);
+  }, timeout: const Timeout(Duration(minutes: 12)));
+
+  testWidgets(
+    'an edited practice example sets the conversation role and goal',
+    (tester) async {
+      app.main();
+      await tester.pumpAndSettle();
+      await prepareModel(tester);
+      await openMenuSample(tester);
+
+      await openCustomPractice(tester);
+
+      final generate = find.widgetWithText(FilledButton, '生成练习');
+      expect(tester.widget<FilledButton>(generate).onPressed, isNull);
+      await tester.tap(find.widgetWithText(ChoiceChip, '练情景对话'));
+      await tester.pumpAndSettle();
+
+      const example = '你当店员，我来点一杯拿铁';
+      final goalInput = find.byType(TextField);
+      await tester.tap(find.widgetWithText(ActionChip, example));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(goalInput).controller!.text, example);
+
+      const goal = '我当店员，你当顾客。先问我能不能把牛奶换成燕麦奶。';
+      await tester.enterText(goalInput, goal);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(generate);
+      await tester.tap(generate);
+      final lesson = find.byType(LessonPage);
+      await waitForPhotoLesson<LessonPage>(tester);
+
+      final scenario = tester.widget<LessonPage>(lesson).scenario;
+      expect(scenario.goal, goal);
+      expect(
+        scenario.role,
+        matches(RegExp(r'顾客|客人|客户')),
+        reason: scenario.opening,
+      );
+      expect(scenario.opening.toLowerCase(), contains('oat milk'));
+      expect(find.text('0 / 3 轮'), findsOneWidget);
+    },
+    timeout: const Timeout(Duration(minutes: 12)),
+  );
+
+  testWidgets('custom picture practice follows the goal for a selected photo', (
+    tester,
+  ) async {
+    app.main();
+    await tester.pumpAndSettle();
+    await prepareModel(tester);
+
+    final source = await rootBundle.load(samplePhoto);
+    final home = find.byType(HomePage);
+    final homePage = tester.widget<HomePage>(home);
+    unawaited(
+      Navigator.of(tester.element(home)).push<void>(
+        MaterialPageRoute(
+          builder: (_) => PhotoPage(
+            photo: source.buffer.asUint8List(
+              source.offsetInBytes,
+              source.lengthInBytes,
+            ),
+            store: homePage.store,
+            tutor: homePage.tutor,
+            flashcards: homePage.flashcards,
+            language: PracticeLanguage.english,
+            level: PracticeLevel.beginner,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('用这张照片练什么？'), findsOneWidget);
+    await openCustomPractice(tester);
+    await tester.enterText(find.byType(TextField), '重点练习描述照片右下角的咖啡杯。');
+    await tester.pumpAndSettle();
+    final generate = find.widgetWithText(FilledButton, '生成练习');
+    await tester.ensureVisible(generate);
+    await tester.tap(generate);
+
+    final lesson = find.byType(PictureLessonPage);
+    await waitForPhotoLesson<PictureLessonPage>(tester);
+    final sentences = tester.widget<PictureLessonPage>(lesson).lesson.sentences;
+    expect(
+      sentences.map((line) => line.text).join(' '),
+      matches(RegExp(r'\b(cup|mug)\b', caseSensitive: false)),
+    );
   }, timeout: const Timeout(Duration(minutes: 12)));
 }

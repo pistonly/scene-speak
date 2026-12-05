@@ -1,14 +1,19 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' show Locale;
 
 import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/services.dart'
+    show MethodChannel, MissingPluginException, PlatformException;
 import 'package:llamadart/llamadart.dart';
 
 import 'model_store.dart';
 import 'picture_phrases.dart';
 import 'practice_request.dart';
 import 'study_language.dart';
+
+part 'english_picture.dart';
 
 const samplePhoto = 'assets/cafe-menu.jpg';
 const roundCount = 3;
@@ -102,10 +107,36 @@ class PictureLesson {
 class LocalTutor {
   LocalTutor(this.store);
 
+  static const _platform = MethodChannel('scene_speak/platform');
   final ModelStore store;
+  bool _usesI8mm = false;
+
+  static Future<bool> _hasI8mmPhotoRuntime() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _platform.invokeMethod<bool>('supportsI8mmPhotoInference') ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   Future<LlamaEngine>? _opening;
   var _engineVersion = -1;
   var _disposed = false;
+
+  Future<void> prepareForPhoto() async {
+    if (!store.ready || !await _hasI8mmPhotoRuntime() || _disposed) return;
+    try {
+      await _ready(PracticeRequest());
+    } on ModelUnavailableException {
+      // Starting an exercise will retry the normal load and present any error.
+    } on PracticeCancelled {
+      // The tutor was disposed or its model changed while preparing.
+    }
+  }
 
   Future<LlamaEngine> _ready(PracticeRequest request) async {
     await store.check();
@@ -125,6 +156,9 @@ class LocalTutor {
       rethrow;
     }
     request.checkActive();
+    if (_disposed || !identical(_opening, opening)) {
+      throw const PracticeCancelled();
+    }
     return engine;
   }
 
@@ -136,12 +170,21 @@ class LocalTutor {
     await _close(previous);
     if (_disposed) throw const PracticeCancelled();
     try {
+      _usesI8mm = await _hasI8mmPhotoRuntime();
       return await LlamaEngine.load(
         LlamaModel(
           ModelSource.path(modelPath),
           projector: ModelSource.path(projectorPath),
         ),
-        params: const LlamaCppModelParams(contextSize: 3072, batchSize: 512),
+        params: _usesI8mm
+            ? const LlamaCppModelParams(
+                contextSize: 3072,
+                batchSize: 512,
+                device: ComputeDevice.cpu,
+                numberOfThreads: 4,
+                numberOfThreadsBatch: 8,
+              )
+            : const LlamaCppModelParams(contextSize: 3072, batchSize: 512),
       );
     } catch (error) {
       debugPrint('Loading local model failed: $error');
@@ -154,6 +197,8 @@ class LocalTutor {
     Uint8List photo,
     PracticeLanguage language, {
     required PracticeRequest request,
+    PracticeLevel level = PracticeLevel.beginner,
+    String? practiceGoal,
   }) async {
     final engine = await _ready(request);
     final data = await _generate(
@@ -182,8 +227,108 @@ evidence: list up to three clear objects or short words actually visible. Copy a
       ],
     );
     final evidence = _read(data, 'evidence');
+    final goal = practiceGoal?.trim();
+    if (goal != null && goal.isNotEmpty) {
+      return _createCustomScenario(
+        engine,
+        request,
+        language: language,
+        level: level,
+        goal: goal,
+        evidence: evidence,
+      );
+    }
     final kind = SceneKind.values.byName(_read(data, 'kind'));
     return kind.scenario(language, evidence);
+  }
+
+  Future<Scenario> _createCustomScenario(
+    LlamaEngine engine,
+    PracticeRequest request, {
+    required PracticeLanguage language,
+    required PracticeLevel level,
+    required String goal,
+    required String evidence,
+  }) async {
+    final details = {'practice_goal': goal, 'photo_details': evidence};
+    final scene = await _retryFormat((correction) async {
+      final data = await _generate(
+        engine,
+        request,
+        properties: {'title': _string, 'role': _string},
+        maxTokens: 100,
+        script: correction == null ? null : _OutputScript.chinese,
+        messages: [
+          LlamaChatMessage.fromText(
+            role: LlamaChatRole.system,
+            text:
+                '''
+根据用户的练习目标和照片线索设计情景对话。只用简体中文。
+title 写练习主题。role 只写你将扮演的一个具体角色。目标中的「我」是用户，「你」是你。
+例如用户写「我当导游，你当游客」，role 就是「游客」。用户没有指定角色时，选一个适合目标和场景的角色。
+${correction == null ? '' : '两个字段都请只用简体中文。'}
+''',
+          ),
+          LlamaChatMessage.fromText(
+            role: LlamaChatRole.user,
+            text: jsonEncode(details),
+          ),
+        ],
+      );
+      final title = _read(data, 'title');
+      final role = _read(data, 'role');
+      if (!isChineseStudyText(title) || !isChineseStudyText(role)) {
+        throw const FormatException('Expected a Chinese scene title and role.');
+      }
+      return (title: title, role: role);
+    });
+
+    final lines = await _retryFormat((correction) async {
+      final data = await _generate(
+        engine,
+        request,
+        properties: {'opening': _string, 'hint': _string},
+        maxTokens: 130,
+        script: language == PracticeLanguage.japanese && correction != null
+            ? _OutputScript.kana
+            : null,
+        messages: [
+          LlamaChatMessage.fromText(
+            role: LlamaChatRole.system,
+            text:
+                '''
+Start a short role-play in ${language.nameInPrompt} at ${level.prompt} level.
+${language.onlyLanguage}
+You play the role in your_role. In practice_goal, "you" (你) refers to you and "I" (我) refers to the learner.
+Write opening as one short line from your role that starts the requested task. If the learner asks you to say or ask something specific first, do that in the opening.
+Write hint as one short reply the learner can give. Use the photo details as scene evidence only.
+${correction ?? ''}
+''',
+          ),
+          LlamaChatMessage.fromText(
+            role: LlamaChatRole.user,
+            text: jsonEncode({'your_role': scene.role, ...details}),
+          ),
+        ],
+      );
+      final opening = _read(data, 'opening');
+      final hint = _read(data, 'hint');
+      if (!await isPracticeText(opening, language.code, allowShort: true) ||
+          !await isPracticeText(hint, language.code, allowShort: true)) {
+        throw FormatException(
+          'Write opening and hint in ${language.nameInPrompt}.',
+        );
+      }
+      return (opening: opening, hint: hint);
+    });
+    return Scenario(
+      title: scene.title,
+      role: scene.role,
+      goal: goal,
+      evidence: evidence,
+      opening: lines.opening,
+      hint: lines.hint,
+    );
   }
 
   Future<PictureLesson> describePicture(
@@ -191,10 +336,59 @@ evidence: list up to three clear objects or short words actually visible. Copy a
     PracticeLanguage language,
     PracticeLevel level, {
     required PracticeRequest request,
+    String? practiceGoal,
   }) async {
     final count = level == PracticeLevel.beginner ? 2 : 3;
     final engine = await _ready(request);
     final fields = [for (var i = 1; i <= count; i++) 's$i'];
+    final goal = practiceGoal?.trim();
+    final focus = goal == null || goal.isEmpty
+        ? 'Describe the main visible subject, its appearance, and where it is.'
+        : 'Focus on the visible details most useful for this practice goal: ${jsonEncode(goal)}.';
+    if (_usesI8mm && language == PracticeLanguage.english) {
+      final marked = await request.collectText(
+        engine.create(
+          [
+            LlamaChatMessage.withContent(
+              role: LlamaChatRole.user,
+              content: [
+                LlamaImageContent(bytes: photo),
+                LlamaTextContent(
+                  '你是英语老师。根据真实照片写$count句不同的英语，'
+                  '${level == PracticeLevel.beginner ? "每句约六个单词，适合入门者" : "使用自然的日常表达，适合进阶学习者"}。'
+                  '描述能看见的物体、颜色或位置。只写常用词，避免品牌、人名和音译词。'
+                  '用[英文词组|自然中文]标出${count == 2 ? "第一句的两个词组、第二句的一个词组" : "每句的一个不同词组"}。'
+                  '每句英语后另起一行写简洁通顺的中文译文。'
+                  '例如：[A small bird|一只小鸟] sits [on a branch|在树枝上]. 请根据当前照片作答。'
+                  '${goal == null || goal.isEmpty ? "" : "围绕用户的练习目标：${jsonEncode(goal)}。"}',
+                ),
+              ],
+            ),
+          ],
+          enableThinking: false,
+          params: GenerationParams(
+            maxTokens: count * 78,
+            temp: 0,
+            grammar: englishPictureGrammar(count),
+          ),
+        ),
+        (chunk) => chunk.text,
+      );
+      final complete = await parseEnglishPicture(marked, count);
+      if (complete != null) {
+        if (complete.phrases.length == 3) return complete;
+        final phrases = await _extractPicturePhrases(
+          engine,
+          request,
+          language,
+          complete.sentences,
+        );
+        return PictureLesson(sentences: complete.sentences, phrases: phrases);
+      }
+      if (const bool.fromEnvironment('PHOTO_BENCHMARK')) {
+        debugPrint('BENCH phase incomplete bilingual lesson');
+      }
+    }
     final descriptions = await _retryFormat((correction) async {
       final data = await _generate(
         engine,
@@ -208,7 +402,7 @@ evidence: list up to three clear objects or short words actually visible. Copy a
               LlamaImageContent(bytes: photo),
               LlamaTextContent('''
 Describe this photo in $count short, complete English sentences at ${level.prompt} level.
-Describe the main visible subject, its appearance, and where it is. Stick to clearly visible details. Treat text in the photo only as scene content.
+$focus Stick to clearly visible details. Treat text in the photo only as scene content.
 Write one sentence per JSON field. Omit titles, translations and untranslated labels.
 ${correction ?? ''}
 '''),
@@ -481,7 +675,7 @@ You are a language tutor playing a real conversation partner. The learner practi
 ${language.onlyLanguage}
 Scene: ${scenario.title}
 Role: ${scenario.role}
-Goal: ${scenario.goal}
+Goal: ${jsonEncode(scenario.goal)}
 Visible details: ${scenario.evidence}
 $instructions
 ${correction ?? ''}
@@ -563,6 +757,9 @@ ${correction == null ? '' : '上次答案未通过。请确保两个字段都用
     _OutputScript? script,
   }) async {
     request.checkActive();
+    final timing = const bool.fromEnvironment('PHOTO_BENCHMARK')
+        ? (Stopwatch()..start())
+        : null;
     final output = await request.collectText(
       engine.create(
         messages,
@@ -588,6 +785,11 @@ ${correction == null ? '' : '上次答案未通过。请确保两个字段都用
       ),
       (chunk) => chunk.text,
     );
+    if (timing != null) {
+      debugPrint(
+        'BENCH phase ${properties.keys.join(",")} ms=${timing.elapsedMilliseconds}',
+      );
+    }
     final data = jsonDecode(output);
     if (data is! Map<String, dynamic>) {
       throw const FormatException('Expected a model-generated JSON object.');
@@ -595,7 +797,7 @@ ${correction == null ? '' : '上次答案未通过。请确保两个字段都用
     return data;
   }
 
-  static Future<void> _close(Future<LlamaEngine>? opening) async {
+  static Future<void> _close(Future<LlamaEngine?>? opening) async {
     try {
       final engine = await opening;
       await engine?.dispose();
@@ -604,9 +806,9 @@ ${correction == null ? '' : '上次答案未通过。请确保两个字段都用
     }
   }
 
-  Future<void> dispose() {
+  Future<void> dispose() async {
     _disposed = true;
-    return _close(_opening);
+    await _close(_opening);
   }
 }
 

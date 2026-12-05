@@ -28,17 +28,32 @@ xcrun simctl addmedia booted assets/cafe-menu.jpg
 
 用自己的照片生成练习时，在首页点「端侧模型」下载 MiniCPM‑V 4.7 1B 的 Q4_K_M 权重和视觉投影文件，总计约 1.78 GB。下载可暂停并继续，文件经过 SHA‑256 校验。模型保存在应用缓存，清理缓存后可重新下载。照片和对话由本机处理，本应用不上传照片。朗读需要系统提供对应的语音。
 
-## Android
+## 在 iPhone 真机上安装
 
-Android 与 iOS 共享 Flutter 界面和练习逻辑，使用同一组模型文件。准备好 Android SDK 后，可用下面的命令为 Android 9 及以上的 ARM64 真机生成 APK。
+首次连接时解锁 iPhone，信任这台 Mac，并在 iPhone 的「设置 → 隐私与安全性」中开启「开发者模式」。首次配置签名时，用 Xcode 打开 `ios/Runner.xcworkspace`，在 Runner 的 `Signing & Capabilities` 中启用 `Automatically manage signing` 并选择自己的开发团队。
+
+从项目根目录运行脚本，即可用 Xcode 的 `devicectl` 将 Release 版安装到 iPhone。安装后，从 iPhone 主屏幕打开「随拍外语」。
 
 ```sh
-flutter build apk --target-platform android-arm64
+./scripts/install-ios.sh
 ```
 
-本次测试仅覆盖 iOS 模拟器。用于发布的 Android APK 需配置自己的签名。
+连接多台 iOS 真机时，用 `flutter devices` 查看设备 ID，再运行 `./scripts/install-ios.sh <设备 ID>`。
+
+## Android
+
+Android 与 iOS 共享 Flutter 界面和练习逻辑，使用同一组模型文件。构建 ARM64 版本需要 Android SDK、项目所用的 Android NDK、SDK Manager 中的 CMake 3.22.1 和 Git。首次构建会下载并校验锁定版本的 llama.cpp 源码。USB 调试开启且手机授权后，可构建并覆盖安装到 Android 9 及以上的真机。
+
+```sh
+flutter build apk --release --target-platform android-arm64
+adb -d install -r build/app/outputs/flutter-apk/app-release.apk
+```
+
+用于发布的 Android APK 需配置自己的签名。
 
 ## 验证
+
+各设备用同一张咖啡菜单生成完整练习的耗时和复测步骤见[真机性能记录](BENCHMARKS.md)。
 
 ```sh
 flutter analyze

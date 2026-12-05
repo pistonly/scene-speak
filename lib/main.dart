@@ -31,7 +31,7 @@ class _SceneSpeakAppState extends State<SceneSpeakApp> {
   @override
   void initState() {
     super.initState();
-    unawaited(_store.check());
+    unawaited(_store.check().then((_) => _tutor.prepareForPhoto()));
     unawaited(_flashcards.load());
   }
 

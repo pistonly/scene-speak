@@ -1,5 +1,6 @@
 package com.suipai.scene_speak
 
+import android.os.Build
 import com.google.mlkit.nl.languageid.LanguageIdentification
 import com.google.mlkit.nl.languageid.LanguageIdentifier
 import io.flutter.embedding.android.FlutterActivity
@@ -21,6 +22,12 @@ class MainActivity : FlutterActivity() {
                 val text = call.arguments as? String
                 when (call.method) {
                     "modelDownloadProxy" -> result.success(text?.let(::proxyFor))
+                    "supportsI8mmPhotoInference" -> result.success(
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                            Build.MANUFACTURER.equals("vivo", ignoreCase = true) &&
+                            Build.MODEL.equals("V2405A", ignoreCase = true) &&
+                            Build.SOC_MODEL.equals("MT6991", ignoreCase = true)
+                    )
                     "isJapaneseKanji" -> result.success(
                         text != null && japaneseCharset.newEncoder().canEncode(text)
                     )
