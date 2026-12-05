@@ -66,7 +66,7 @@ Future<List<String>> copiedEnglishStudyWords(
   };
   final candidates = {
     for (final word in _latinWord.allMatches(text))
-      if (word[0] case final String value
+      if (word[0]!.toLowerCase() case final value
           when value.length >= 4 && source.contains(value))
         value,
   };

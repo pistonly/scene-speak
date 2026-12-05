@@ -58,6 +58,18 @@ void main() {
   );
 
   test(
+    'rejects repeated descriptions despite different phrase markings',
+    () async {
+      const duplicate =
+          '[A small dog|一只小狗] sleeps [on the sofa|在沙发上].\n'
+          '一只小狗在沙发上睡觉。\n'
+          '[a small dog sleeps|一只小狗在睡觉] on the sofa.\n'
+          '一只小狗在沙发上睡觉。';
+      expect(await parseEnglishPicture(duplicate, 2), isNull);
+    },
+  );
+
+  test(
     'separates grammar rules and requires one translated row per sentence',
     () {
       for (final count in [2, 3]) {

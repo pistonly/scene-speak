@@ -25,7 +25,8 @@ Future<PictureLesson?> parseEnglishPicture(String raw, int count) async {
   if (rows.length != 2 * count) return null;
   final sentences = <StudyLine>[];
   final phrases = <StudyLine>[];
-  final seen = <String>{};
+  final sentenceKeys = <String>{};
+  final phraseKeys = <String>{};
   for (var i = 0; i < count; ++i) {
     final marked = rows[i * 2];
     final translation = rows[i * 2 + 1].trim().replaceFirst(
@@ -33,7 +34,9 @@ Future<PictureLesson?> parseEnglishPicture(String raw, int count) async {
       '',
     );
     final text = marked.replaceAllMapped(_mark, (m) => m[1]!).trim();
-    if (!isChineseStudyText(translation) || !await isPracticeText(text, 'en')) {
+    if (!isChineseStudyText(translation) ||
+        !sentenceKeys.add(pictureSentenceKey(text)) ||
+        !await isPracticeText(text, 'en')) {
       return null;
     }
     sentences.add(StudyLine(text: text, translation: translation));
@@ -42,7 +45,7 @@ Future<PictureLesson?> parseEnglishPicture(String raw, int count) async {
       final zh = match[2]!.trim();
       if (phrase == text.replaceFirst(RegExp(r'[.!?]+$'), '').trim() ||
           !isChineseStudyText(zh) ||
-          !seen.add(phrase.toLowerCase()) ||
+          !phraseKeys.add(phrase.toLowerCase()) ||
           !await isPracticeText(phrase, 'en', allowShort: true)) {
         continue;
       }

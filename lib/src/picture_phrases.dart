@@ -8,6 +8,13 @@ final _sentenceEnd = RegExp(r'[.!?。！？]+$');
 final _whitespace = RegExp(r'\s+');
 final _articlesPattern = RegExp(r'\b(?:a|an|the)\b');
 
+String pictureSentenceKey(String sentence) => sentence
+    .trim()
+    .replaceFirst(_sentenceEnd, '')
+    .replaceAll(_whitespace, ' ')
+    .trimRight()
+    .toLowerCase();
+
 List<String> picturePhraseCandidates(List<String> sentences, Locale locale) => {
   for (final sentence in sentences) ..._wordSpans(sentence, locale),
 }.toList();

@@ -237,11 +237,9 @@ class _PhotoPageState extends State<PhotoPage> {
         final wider = image.width >= image.height;
         final longest = wider ? image.width : image.height;
         final resize = longest > maxSide;
-        final supported =
-            bytes.length > 3 &&
-            ((bytes[0] == 0xff && bytes[1] == 0xd8) ||
-                (bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4e));
-        if (!resize && supported) return bytes;
+        // The bundled JPEG is already upright. Decode picked photos so the
+        // model sees the same EXIF rotation and mirroring as the preview.
+        if (_sample && !resize) return bytes;
 
         final codec = await image.instantiateCodec(
           targetWidth: resize && wider ? maxSide : null,
