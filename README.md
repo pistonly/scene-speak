@@ -45,9 +45,10 @@ xcrun simctl addmedia booted assets/cafe-menu.jpg
 Android 与 iOS 共享 Flutter 界面和练习逻辑，使用同一组模型文件。构建 ARM64 版本需要 Android SDK、项目所用的 Android NDK、SDK Manager 中的 CMake 3.22.1 和 Git。首次构建会下载并校验锁定版本的 llama.cpp 源码。USB 调试开启且手机授权后，可构建并覆盖安装到 Android 9 及以上的真机。
 
 ```sh
-flutter build apk --release --target-platform android-arm64
-adb -d install -r build/app/outputs/flutter-apk/app-release.apk
+./scripts/install-android.sh
 ```
+
+连接多台 Android 真机时，用 `flutter devices` 查看设备 ID，再运行 `./scripts/install-android.sh <设备 ID>`。
 
 用于发布的 Android APK 需配置自己的签名。
 

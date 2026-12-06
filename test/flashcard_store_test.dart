@@ -66,6 +66,134 @@ void main() {
     },
   );
 
+  test(
+    'renaming and editing preserve review progress across reloads',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'flashcard-edit-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      DateTime now() => DateTime(2026, 12, 6);
+      final store = FlashcardStore(directory: () async => directory, now: now);
+      addTearDown(store.dispose);
+
+      Future<int> save(List<FlashcardPrompt> prompts) => store.save(
+        photo: null,
+        language: PracticeLanguage.english,
+        prompts: prompts,
+      );
+
+      await save([_phrase]);
+      await store.grade(store.due.single, FlashcardGrade.good);
+      final original = store.groups.single.cards.single;
+      await store.renameGroup(PhotoFlashcards.sampleId, '  秋天的词汇  ');
+      await save([_sentence]);
+      final group = store.groups.single;
+      final entry = (group: group, card: group.cards.first);
+      await expectLater(
+        store.editCard(entry, _sentence.line),
+        throwsA(isA<DuplicateFlashcardException>()),
+      );
+      await store.editCard(
+        entry,
+        const StudyLine(text: ' Golden leaves ', translation: ' 金黄色的叶子 '),
+      );
+
+      final reopened = FlashcardStore(
+        directory: () async => directory,
+        now: now,
+      );
+      addTearDown(reopened.dispose);
+      await reopened.load();
+      final saved = reopened.groups.single;
+      expect(saved.displayTitle, '秋天的词汇');
+      final updated = saved.cards.first;
+      expect(updated.line.text, 'Golden leaves');
+      expect(updated.line.translation, '金黄色的叶子');
+      expect(updated.language, original.language);
+      expect(updated.prompt.kind, original.prompt.kind);
+      expect(updated.stage, original.stage);
+      expect(updated.dueOn, original.dueOn);
+      expect(reopened.due.single.card.line.text, _sentence.line.text);
+    },
+  );
+
+  test('deleting the last card removes its group and saved photo', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'flashcard-delete-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    final store = FlashcardStore(directory: () async => directory);
+    addTearDown(store.dispose);
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    await store.save(
+      photo: bytes,
+      language: PracticeLanguage.english,
+      prompts: [_sentence, _phrase],
+    );
+    await store.save(
+      photo: null,
+      language: PracticeLanguage.english,
+      prompts: [_sentence],
+    );
+    final groupId = FlashcardStore.photoId(bytes);
+    final photo = store.photoFile(store.groupById(groupId)!);
+    final entries = store.due
+        .where((entry) => entry.group.id == groupId)
+        .toList();
+    await store.deleteCard(entries.first);
+    expect(await photo.exists(), isTrue);
+    expect(store.groupById(groupId)!.cards.single.line, _phrase.line);
+
+    final index = File('${photo.parent.path}/index.json');
+    final blockedWrite = await Directory('${index.path}.tmp').create();
+    await expectLater(
+      store.deleteCard(entries.last),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(await photo.exists(), isTrue);
+    expect(store.groupById(groupId)!.cards.single.line, _phrase.line);
+    await blockedWrite.delete();
+
+    await store.deleteCard(entries.last);
+    expect(store.groupById(groupId), isNull);
+    expect(await photo.exists(), isFalse);
+    expect(store.due.single.group.isSample, isTrue);
+
+    final reopened = FlashcardStore(directory: () async => directory);
+    addTearDown(reopened.dispose);
+    await reopened.load();
+    expect(reopened.groups.single.isSample, isTrue);
+  });
+
+  test('finishes a group photo deletion after restarting', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'flashcard-cleanup-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    final store = FlashcardStore(directory: () async => directory);
+    addTearDown(store.dispose);
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    await store.save(
+      photo: bytes,
+      language: PracticeLanguage.english,
+      prompts: [_sentence, _phrase],
+    );
+    final group = store.groups.single;
+    final photo = store.photoFile(group);
+    await store.deleteGroup(group.id);
+    expect(store.due, isEmpty);
+    expect(await photo.exists(), isFalse);
+
+    // Reproduce a stop after the index commit and before deleting the file.
+    await photo.writeAsBytes(bytes);
+    final reopened = FlashcardStore(directory: () async => directory);
+    addTearDown(reopened.dispose);
+    await reopened.load();
+    expect(reopened.groups, isEmpty);
+    expect(await photo.exists(), isFalse);
+  });
+
   test('review grades advance, shorten, or restart the intervals', () {
     final today = DateTime(2026, 12, 31);
     const intervals = [1, 2, 4, 7, 15, 30];
